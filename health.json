@@ -20,12 +20,6 @@
       "title": "Matrix"
     },
     {
-      "provider": "filmo",
-      "tmdb": 603,
-      "type": "movie",
-      "title": "Matrix"
-    },
-    {
       "provider": "flixitv",
       "tmdb": 603,
       "type": "movie",
@@ -129,11 +123,11 @@
     },
     {
       "provider": "arte",
-      "tmdb": 45016,
+      "tmdb": 1920,
       "type": "tv",
       "season": 1,
       "episode": 1,
-      "title": "Die Brücke"
+      "title": "Twin Peaks"
     },
     {
       "provider": "dmax",
@@ -157,8 +151,8 @@
       "provider": "tele5",
       "tmdb": 4629,
       "type": "tv",
-      "season": 2,
-      "episode": 15,
+      "season": 1,
+      "episode": 4,
       "title": "Stargate SG-1",
       "datacenter": false
     },
