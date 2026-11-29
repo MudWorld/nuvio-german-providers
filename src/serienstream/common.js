@@ -18,55 +18,79 @@ export async function pickSeries(items, meta, base) {
     return hits[0] || null;
 }
 
-// Rows of a season page: [{ ep: 24, jp: 52 }]. Aniworld names the original (Japanese) number of each episode
-// ("Der Nebelkobold (1/2)[DE Episode 53] - The Mist Goblin Murder (1/2) [JP Episode 52]", older pages "[Episode 22]").
-// The German broadcast split some episodes in two, so the row number drifts away from the original number.
-async function seasonRows(base, link, s, cache) {
+// Episode numbers inside the season pages. Aniworld names the original (Japanese) number and the German one of
+// each row ("Der Nebelkobold (1/2)[DE Episode 53] - The Mist Goblin Murder (1/2) [JP Episode 52]", older pages
+// "[DE 01]" and "[Episode 22]"); Serienstream names the German one ("The Mist Goblin Legend Murder Case (1)
+// [Episode 053]"). The German broadcast split some episodes in two, so the row numbers drift away from the
+// original numbers that TMDB and the apps use (Detektiv Conan: one season, 1221 episodes).
+const numberIn = (re, text) => { const m = re.exec(text); return m ? +m[1] : null; };
+export const ANIWORLD_ROWS = html => [...html.matchAll(/data-episode-season-id="(\d+)"[\s\S]*?<\/tr>/g)].map(m => ({
+    ep: +m[1], num: numberIn(/\[(?:JP )?Episode (\d+)\]/, m[0]), de: numberIn(/\[DE (?:Episode )?(\d+)\]/, m[0]),
+}));
+export const SERIENSTREAM_ROWS = html => [...html.matchAll(/staffel-\d+\/episode-(\d+)'"\s*>[\s\S]*?<\/tr>/g)].map(m => ({
+    ep: +m[1], num: numberIn(/\[Episode (\d+)\]/, m[0]),
+}));
+
+async function seasonRows(base, link, s, cache, parse) {
     if (cache.has(s)) return cache.get(s);
     const html = await getText(`${base}${link}/staffel-${s}`).catch(() => '');
-    const rows = [];
-    for (const m of html.matchAll(/data-episode-season-id="(\d+)"[\s\S]*?<\/tr>/g)) {
-        const jp = /\[(?:JP )?Episode (\d+)\]/.exec(m[0]);
-        rows.push({ ep: +m[1], jp: jp ? +jp[1] : null });
-    }
+    const rows = parse(html);
     const seasons = [...html.matchAll(new RegExp(`${link}/staffel-(\\d+)"`, 'g'))].map(x => +x[1]);
-    const numbered = rows.filter(r => r.jp != null);
+    const numbered = rows.filter(r => r.num != null);
     const page = {
         rows, last: seasons.length ? Math.max(...seasons) : s,
-        first: numbered.length ? numbered[0].jp : null, end: numbered.length ? numbered[numbered.length - 1].jp : null,
+        first: numbered.length ? numbered[0].num : null, end: numbered.length ? numbered[numbered.length - 1].num : null,
         usable: rows.length > 0 && numbered.length * 2 >= rows.length,
     };
     cache.set(s, page);
     return page;
 }
 
-// TMDB and the apps count episodes the Japanese way (Detektiv Conan: one season, 1221 episodes). When the site gives
-// those numbers, find the episode by them instead of by row: original number = first number of the requested
-// season + episode - 1 (season 1 = absolute numbering). Later seasons are found by halving. Returns every row with
-// that number in order (an episode split for German TV has two: part 1 and part 2), or null when the site gives no
-// original numbers or the episode is not there, so the caller keeps its old way.
-export async function originalNumberPath(base, link, season, episode) {
-    if (!(season >= 1) || !(episode >= 1)) return null;
-    const cache = new Map();
-    const start = await seasonRows(base, link, season, cache);
+// The rows numbered [target], searched from [season] on (later seasons by halving). null when the pages carry no
+// numbers, the numbers restart per season (then they are not absolute), or the episode is not there.
+async function rowsNumbered(base, link, season, target, cache, parse) {
+    const start = await seasonRows(base, link, season, cache, parse);
     if (!start.usable || start.first == null) return null;
-    const target = start.first + episode - 1;
     const hits = (page, s) => {
-        const rows = page.rows.filter(r => r.jp === target);
-        return rows.length ? rows.map(r => `${link}/staffel-${s}/episode-${r.ep}`) : null;
+        const rows = page.rows.filter(r => r.num === target);
+        return rows.length ? { season: s, rows } : null;
     };
     if (target <= start.end) return hits(start, season);
     let lo = season + 1, hi = start.last;
     while (lo <= hi) {
         const mid = (lo + hi) >> 1;
-        const page = await seasonRows(base, link, mid, cache);
-        // numbers that start again in a later season are per season, not absolute: keep the old way
+        const page = await seasonRows(base, link, mid, cache, parse);
         if (!page.usable || page.first == null || page.first <= start.end) return null;
         if (target < page.first) hi = mid - 1;
         else if (target > page.end) lo = mid + 1;
         else return hits(page, mid);
     }
     return null;
+}
+
+// Aniworld: the rows of season [season] episode [episode] counted the original way (first number of the requested
+// season + episode - 1; season 1 = absolute numbering). Every row in order (an episode split for German TV has two:
+// part 1 and part 2), each { path, de } with its German number. null when the site gives no original numbers.
+export async function originalNumberRows(base, link, season, episode) {
+    if (!(season >= 1) || !(episode >= 1)) return null;
+    const cache = new Map();
+    const start = await seasonRows(base, link, season, cache, ANIWORLD_ROWS);
+    if (!start.usable || start.first == null) return null;
+    const found = await rowsNumbered(base, link, season, start.first + episode - 1, cache, ANIWORLD_ROWS);
+    return found && found.rows.map(r => ({ path: `${link}/staffel-${found.season}/episode-${r.ep}`, de: r.de }));
+}
+
+export async function originalNumberPath(base, link, season, episode) {
+    const rows = await originalNumberRows(base, link, season, episode);
+    return rows && rows.map(r => r.path);
+}
+
+// Serienstream: the row with German number [de] (its "[Episode 053]"), searched over all seasons. Later seasons
+// carry no such tag, but their rows go on counting the German way, so then count rows across seasons.
+export async function germanNumberPath(base, link, de) {
+    const found = await rowsNumbered(base, link, 1, de, new Map(), SERIENSTREAM_ROWS).catch(() => null);
+    if (found) return `${link}/staffel-${found.season}/episode-${found.rows[0].ep}`;
+    return (await splitSeasonPath(base, link, 1, de)) || `${link}/staffel-1/episode-${de}`;
 }
 
 // TMDB lists many anime as one season with absolute numbering (Re:ZERO S1 E78) where both sites split them into

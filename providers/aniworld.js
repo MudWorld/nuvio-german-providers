@@ -456,50 +456,68 @@ function pickSeries(items, meta, base) {
     return hits[0] || null;
   });
 }
-function seasonRows(base, link, s, cache) {
+var numberIn = (re, text) => {
+  const m = re.exec(text);
+  return m ? +m[1] : null;
+};
+var ANIWORLD_ROWS = (html) => [...html.matchAll(/data-episode-season-id="(\d+)"[\s\S]*?<\/tr>/g)].map((m) => ({
+  ep: +m[1],
+  num: numberIn(/\[(?:JP )?Episode (\d+)\]/, m[0]),
+  de: numberIn(/\[DE (?:Episode )?(\d+)\]/, m[0])
+}));
+function seasonRows(base, link, s, cache, parse) {
   return __async(this, null, function* () {
     if (cache.has(s)) return cache.get(s);
     const html = yield getText(`${base}${link}/staffel-${s}`).catch(() => "");
-    const rows = [];
-    for (const m of html.matchAll(/data-episode-season-id="(\d+)"[\s\S]*?<\/tr>/g)) {
-      const jp = /\[(?:JP )?Episode (\d+)\]/.exec(m[0]);
-      rows.push({ ep: +m[1], jp: jp ? +jp[1] : null });
-    }
+    const rows = parse(html);
     const seasons = [...html.matchAll(new RegExp(`${link}/staffel-(\\d+)"`, "g"))].map((x) => +x[1]);
-    const numbered = rows.filter((r) => r.jp != null);
+    const numbered = rows.filter((r) => r.num != null);
     const page = {
       rows,
       last: seasons.length ? Math.max(...seasons) : s,
-      first: numbered.length ? numbered[0].jp : null,
-      end: numbered.length ? numbered[numbered.length - 1].jp : null,
+      first: numbered.length ? numbered[0].num : null,
+      end: numbered.length ? numbered[numbered.length - 1].num : null,
       usable: rows.length > 0 && numbered.length * 2 >= rows.length
     };
     cache.set(s, page);
     return page;
   });
 }
-function originalNumberPath(base, link, season, episode) {
+function rowsNumbered(base, link, season, target, cache, parse) {
   return __async(this, null, function* () {
-    if (!(season >= 1) || !(episode >= 1)) return null;
-    const cache = /* @__PURE__ */ new Map();
-    const start = yield seasonRows(base, link, season, cache);
+    const start = yield seasonRows(base, link, season, cache, parse);
     if (!start.usable || start.first == null) return null;
-    const target = start.first + episode - 1;
     const hits = (page, s) => {
-      const rows = page.rows.filter((r) => r.jp === target);
-      return rows.length ? rows.map((r) => `${link}/staffel-${s}/episode-${r.ep}`) : null;
+      const rows = page.rows.filter((r) => r.num === target);
+      return rows.length ? { season: s, rows } : null;
     };
     if (target <= start.end) return hits(start, season);
     let lo = season + 1, hi = start.last;
     while (lo <= hi) {
       const mid = lo + hi >> 1;
-      const page = yield seasonRows(base, link, mid, cache);
+      const page = yield seasonRows(base, link, mid, cache, parse);
       if (!page.usable || page.first == null || page.first <= start.end) return null;
       if (target < page.first) hi = mid - 1;
       else if (target > page.end) lo = mid + 1;
       else return hits(page, mid);
     }
     return null;
+  });
+}
+function originalNumberRows(base, link, season, episode) {
+  return __async(this, null, function* () {
+    if (!(season >= 1) || !(episode >= 1)) return null;
+    const cache = /* @__PURE__ */ new Map();
+    const start = yield seasonRows(base, link, season, cache, ANIWORLD_ROWS);
+    if (!start.usable || start.first == null) return null;
+    const found = yield rowsNumbered(base, link, season, start.first + episode - 1, cache, ANIWORLD_ROWS);
+    return found && found.rows.map((r) => ({ path: `${link}/staffel-${found.season}/episode-${r.ep}`, de: r.de }));
+  });
+}
+function originalNumberPath(base, link, season, episode) {
+  return __async(this, null, function* () {
+    const rows = yield originalNumberRows(base, link, season, episode);
+    return rows && rows.map((r) => r.path);
   });
 }
 function splitSeasonPath(base, link, season, episode) {

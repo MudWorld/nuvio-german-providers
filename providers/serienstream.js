@@ -456,6 +456,75 @@ function pickSeries(items, meta, base) {
     return hits[0] || null;
   });
 }
+var numberIn = (re, text) => {
+  const m = re.exec(text);
+  return m ? +m[1] : null;
+};
+var ANIWORLD_ROWS = (html) => [...html.matchAll(/data-episode-season-id="(\d+)"[\s\S]*?<\/tr>/g)].map((m) => ({
+  ep: +m[1],
+  num: numberIn(/\[(?:JP )?Episode (\d+)\]/, m[0]),
+  de: numberIn(/\[DE (?:Episode )?(\d+)\]/, m[0])
+}));
+var SERIENSTREAM_ROWS = (html) => [...html.matchAll(/staffel-\d+\/episode-(\d+)'"\s*>[\s\S]*?<\/tr>/g)].map((m) => ({
+  ep: +m[1],
+  num: numberIn(/\[Episode (\d+)\]/, m[0])
+}));
+function seasonRows(base, link, s, cache, parse) {
+  return __async(this, null, function* () {
+    if (cache.has(s)) return cache.get(s);
+    const html = yield getText(`${base}${link}/staffel-${s}`).catch(() => "");
+    const rows = parse(html);
+    const seasons = [...html.matchAll(new RegExp(`${link}/staffel-(\\d+)"`, "g"))].map((x) => +x[1]);
+    const numbered = rows.filter((r) => r.num != null);
+    const page = {
+      rows,
+      last: seasons.length ? Math.max(...seasons) : s,
+      first: numbered.length ? numbered[0].num : null,
+      end: numbered.length ? numbered[numbered.length - 1].num : null,
+      usable: rows.length > 0 && numbered.length * 2 >= rows.length
+    };
+    cache.set(s, page);
+    return page;
+  });
+}
+function rowsNumbered(base, link, season, target, cache, parse) {
+  return __async(this, null, function* () {
+    const start = yield seasonRows(base, link, season, cache, parse);
+    if (!start.usable || start.first == null) return null;
+    const hits = (page, s) => {
+      const rows = page.rows.filter((r) => r.num === target);
+      return rows.length ? { season: s, rows } : null;
+    };
+    if (target <= start.end) return hits(start, season);
+    let lo = season + 1, hi = start.last;
+    while (lo <= hi) {
+      const mid = lo + hi >> 1;
+      const page = yield seasonRows(base, link, mid, cache, parse);
+      if (!page.usable || page.first == null || page.first <= start.end) return null;
+      if (target < page.first) hi = mid - 1;
+      else if (target > page.end) lo = mid + 1;
+      else return hits(page, mid);
+    }
+    return null;
+  });
+}
+function originalNumberRows(base, link, season, episode) {
+  return __async(this, null, function* () {
+    if (!(season >= 1) || !(episode >= 1)) return null;
+    const cache = /* @__PURE__ */ new Map();
+    const start = yield seasonRows(base, link, season, cache, ANIWORLD_ROWS);
+    if (!start.usable || start.first == null) return null;
+    const found = yield rowsNumbered(base, link, season, start.first + episode - 1, cache, ANIWORLD_ROWS);
+    return found && found.rows.map((r) => ({ path: `${link}/staffel-${found.season}/episode-${r.ep}`, de: r.de }));
+  });
+}
+function germanNumberPath(base, link, de) {
+  return __async(this, null, function* () {
+    const found = yield rowsNumbered(base, link, 1, de, /* @__PURE__ */ new Map(), SERIENSTREAM_ROWS).catch(() => null);
+    if (found) return `${link}/staffel-${found.season}/episode-${found.rows[0].ep}`;
+    return (yield splitSeasonPath(base, link, 1, de)) || `${link}/staffel-1/episode-${de}`;
+  });
+}
 function splitSeasonPath(base, link, season, episode) {
   return __async(this, null, function* () {
     for (let s = season; ; s++) {
@@ -481,6 +550,7 @@ function bySlug(base, prefix, meta) {
 
 // src/serienstream/index.js
 var BASE = "https://serienstream.to";
+var ANIWORLD = "https://aniworld.to";
 function getStreams(tmdbId, mediaType, season, episode) {
   return __async(this, null, function* () {
     if (mediaType !== "tv" || season == null || episode == null) return [];
@@ -495,35 +565,53 @@ function getStreams(tmdbId, mediaType, season, episode) {
       series = series || (yield bySlug(BASE, "/serie/", meta));
       if (!series) return [];
       const episodePage = (path) => __async(null, null, function* () {
-        const epUrl2 = BASE + path;
-        const $ = load(yield getText(epUrl2).catch(() => ""));
-        const links2 = all($, ".link-wrapper button").filter((b) => b.attr("data-provider-name") !== "Provider").map((b) => ({
+        const epUrl = BASE + path;
+        const $ = load(yield getText(epUrl).catch(() => ""));
+        const links = all($, ".link-wrapper button").filter((b) => b.attr("data-provider-name") !== "Provider").map((b) => ({
           url: b.attr("data-play-url"),
           lang: b.attr("data-language-label"),
           langId: b.attr("data-language-id")
         }));
-        return { epUrl: epUrl2, links: links2 };
+        return { epUrl, links };
       });
-      let page = yield episodePage(`${series.link}/staffel-${season}/episode-${episode}`);
-      if (!page.links.length) {
-        const split = yield splitSeasonPath(BASE, series.link, season, episode);
-        if (split) page = yield episodePage(split);
+      let parts = null;
+      const aw = yield originalNumberRows(ANIWORLD, `/anime/stream/${series.link.split("/").pop()}`, season, episode).catch(() => null);
+      if (aw && aw.every((r) => r.de != null)) {
+        const found = yield Promise.all(aw.map((r) => germanNumberPath(BASE, series.link, r.de).catch(() => null)));
+        if (found.every(Boolean)) parts = found;
       }
-      const { epUrl, links } = page;
-      for (const langId of ["1", "3", "2"]) {
-        const out = yield Promise.all(links.filter((l) => l.langId === langId).map((l) => __async(null, null, function* () {
-          const embed = yield followRedirect(BASE + l.url, epUrl).catch(() => null);
-          return (yield resolveEmbed(embed, epUrl)).map((s) => ({
-            name: "Serienstream",
-            title: `${s.host} \xB7 ${l.lang}`,
-            url: s.url,
-            quality: s.quality,
-            headers: s.headers
-          }));
-        })));
-        const streams = [].concat(...out);
-        if (streams.length) return streams;
+      let pages;
+      if (parts) pages = yield Promise.all(parts.map(episodePage));
+      else {
+        let page = yield episodePage(`${series.link}/staffel-${season}/episode-${episode}`);
+        if (!page.links.length) {
+          const split = yield splitSeasonPath(BASE, series.link, season, episode);
+          if (split) page = yield episodePage(split);
+        }
+        pages = [page];
       }
+      const result = [];
+      for (const [i, { epUrl, links }] of pages.entries()) {
+        const name = pages.length > 1 ? `Serienstream \xB7 Teil ${i + 1}/${pages.length}` : "Serienstream";
+        for (const langId of ["1", "3", "2"]) {
+          const out = yield Promise.all(links.filter((l) => l.langId === langId).map((l) => __async(null, null, function* () {
+            const embed = yield followRedirect(BASE + l.url, epUrl).catch(() => null);
+            return (yield resolveEmbed(embed, epUrl)).map((s) => ({
+              name,
+              title: `${s.host} \xB7 ${l.lang}`,
+              url: s.url,
+              quality: s.quality,
+              headers: s.headers
+            }));
+          })));
+          const streams = [].concat(...out);
+          if (streams.length) {
+            result.push(...streams);
+            break;
+          }
+        }
+      }
+      if (result.length) return result;
     } catch (e) {
       console.error(`[Serienstream] ${e.message}`);
     }
