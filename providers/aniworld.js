@@ -456,6 +456,49 @@ function pickSeries(items, meta, base) {
     return hits[0] || null;
   });
 }
+function seasonRows(base, link, s, cache) {
+  return __async(this, null, function* () {
+    if (cache.has(s)) return cache.get(s);
+    const html = yield getText(`${base}${link}/staffel-${s}`).catch(() => "");
+    const rows = [];
+    for (const m of html.matchAll(/data-episode-season-id="(\d+)"[\s\S]*?<\/tr>/g)) {
+      const jp = /\[(?:JP )?Episode (\d+)\]/.exec(m[0]);
+      rows.push({ ep: +m[1], jp: jp ? +jp[1] : null });
+    }
+    const seasons = [...html.matchAll(new RegExp(`${link}/staffel-(\\d+)"`, "g"))].map((x) => +x[1]);
+    const numbered = rows.filter((r) => r.jp != null);
+    const page = {
+      rows,
+      last: seasons.length ? Math.max(...seasons) : s,
+      first: numbered.length ? numbered[0].jp : null,
+      end: numbered.length ? numbered[numbered.length - 1].jp : null,
+      usable: rows.length > 0 && numbered.length * 2 >= rows.length
+    };
+    cache.set(s, page);
+    return page;
+  });
+}
+function originalNumberPath(base, link, season, episode) {
+  return __async(this, null, function* () {
+    if (!(season >= 1) || !(episode >= 1)) return null;
+    const cache = /* @__PURE__ */ new Map();
+    const start = yield seasonRows(base, link, season, cache);
+    if (!start.usable || start.first == null) return null;
+    const target = start.first + episode - 1;
+    const hit = (page) => page.rows.find((r) => r.jp === target);
+    if (target <= start.end) return hit(start) ? `${link}/staffel-${season}/episode-${hit(start).ep}` : null;
+    let lo = season + 1, hi = start.last;
+    while (lo <= hi) {
+      const mid = lo + hi >> 1;
+      const page = yield seasonRows(base, link, mid, cache);
+      if (!page.usable || page.first == null || page.first <= start.end) return null;
+      if (target < page.first) hi = mid - 1;
+      else if (target > page.end) lo = mid + 1;
+      else return hit(page) ? `${link}/staffel-${mid}/episode-${hit(page).ep}` : null;
+    }
+    return null;
+  });
+}
 function splitSeasonPath(base, link, season, episode) {
   return __async(this, null, function* () {
     for (let s = season; ; s++) {
@@ -527,7 +570,9 @@ function getStreams(tmdbId, mediaType, season, episode) {
           if (series) break;
         }
         series = series || (yield bySlug(BASE, "/anime/stream/", meta));
-        if (series) path = `${series.link}/staffel-${season}/episode-${episode}`;
+        const mapped = series ? yield originalNumberPath(BASE, series.link, season, episode).catch(() => null) : null;
+        if (mapped) path = mapped, series = null;
+        else if (series) path = `${series.link}/staffel-${season}/episode-${episode}`;
       }
       if (!path) return [];
       let page = yield episodePage(path);

@@ -3,7 +3,7 @@ import { getMeta } from '../../shared/tmdb.js';
 import { norm } from '../../shared/match.js';
 import { load, all } from '../../shared/dom.js';
 import { resolveEmbed } from '../../shared/extractors/index.js';
-import { bySlug, followRedirect, pickSeries, splitSeasonPath } from '../serienstream/common.js';
+import { bySlug, followRedirect, originalNumberPath, pickSeries, splitSeasonPath } from '../serienstream/common.js';
 
 const BASE = 'https://aniworld.to';
 // data-lang-key as the site's language box names them: 1 Deutsch, 2 "mit Untertitel Englisch", 3 "mit Untertitel Deutsch"
@@ -55,7 +55,11 @@ async function getStreams(tmdbId, mediaType, season, episode) {
                 if (series) break;
             }
             series = series || await bySlug(BASE, '/anime/stream/', meta);
-            if (series) path = `${series.link}/staffel-${season}/episode-${episode}`;
+            // German seasons split some episodes in two (Conan: [DE 53] and [DE 54] are both JP 52), so look the
+            // episode up by its original number first; row numbers only when the site gives none
+            const mapped = series ? await originalNumberPath(BASE, series.link, season, episode).catch(() => null) : null;
+            if (mapped) path = mapped, series = null;
+            else if (series) path = `${series.link}/staffel-${season}/episode-${episode}`;
         }
         if (!path) return [];
         let page = await episodePage(path);
