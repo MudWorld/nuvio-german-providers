@@ -45,7 +45,7 @@ async function episodePage(path) {
 async function getStreams(tmdbId, mediaType, season, episode) {
     try {
         const meta = await getMeta(tmdbId, mediaType);
-        let path = null, series = null;
+        let path = null, series = null, parts = null;
         if (mediaType === 'movie') path = await findMovie(meta);
         else if (season != null && episode != null) {
             // the search wants short queries: 'Frieren: Beyond Journey's End' finds nothing, 'Frieren' does
@@ -57,8 +57,8 @@ async function getStreams(tmdbId, mediaType, season, episode) {
             series = series || await bySlug(BASE, '/anime/stream/', meta);
             // German seasons split some episodes in two (Conan: [DE 53] and [DE 54] are both JP 52), so look the
             // episode up by its original number first; row numbers only when the site gives none
-            const mapped = series ? await originalNumberPath(BASE, series.link, season, episode).catch(() => null) : null;
-            if (mapped) path = mapped, series = null;
+            parts = series ? await originalNumberPath(BASE, series.link, season, episode).catch(() => null) : null;
+            if (parts) path = parts[0], series = null;
             else if (series) path = `${series.link}/staffel-${season}/episode-${episode}`;
         }
         if (!path) return [];
@@ -68,15 +68,18 @@ async function getStreams(tmdbId, mediaType, season, episode) {
             const split = await splitSeasonPath(BASE, series.link, season, episode);
             if (split) page = await episodePage(split);
         }
-        const { epUrl, $, links } = page;
-        const out = await Promise.all(links.map(async l => {
-            const embed = await followRedirect(BASE + l.url, epUrl).catch(() => null);
-            const lang = LANG[l.lang] || $(`.changeLanguageBox img[data-lang-key="${l.lang}"]`).attr('title') || '';
-            return (await resolveEmbed(embed, epUrl)).map(s => ({
-                name: 'Aniworld', title: `${s.host} · ${lang}`, url: s.url, quality: s.quality, headers: s.headers,
+        // split for German TV: part 2 is its own row; offer its links too, named "Teil 2/2", after part 1's
+        const pages = [page];
+        if (parts && parts.length > 1) pages.push(...await Promise.all(parts.slice(1).map(p => episodePage(p).catch(() => null))));
+        const out = await Promise.all(pages.filter(Boolean).map((pg, i) => Promise.all(pg.links.map(async l => {
+            const embed = await followRedirect(BASE + l.url, pg.epUrl).catch(() => null);
+            const lang = LANG[l.lang] || pg.$(`.changeLanguageBox img[data-lang-key="${l.lang}"]`).attr('title') || '';
+            const name = pages.length > 1 ? `Aniworld · Teil ${i + 1}/${pages.length}` : 'Aniworld';
+            return (await resolveEmbed(embed, pg.epUrl)).map(s => ({
+                name, title: `${s.host} · ${lang}`, url: s.url, quality: s.quality, headers: s.headers,
             }));
-        }));
-        return [].concat(...out);
+        }))));
+        return [].concat(...out.map(part => [].concat(...part)));
     } catch (e) {
         console.error(`[Aniworld] ${e.message}`);
     }

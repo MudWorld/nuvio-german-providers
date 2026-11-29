@@ -42,16 +42,20 @@ async function seasonRows(base, link, s, cache) {
 
 // TMDB and the apps count episodes the Japanese way (Detektiv Conan: one season, 1221 episodes). When the site gives
 // those numbers, find the episode by them instead of by row: original number = first number of the requested
-// season + episode - 1 (season 1 = absolute numbering). Later seasons are found by halving. null when the site
-// gives no original numbers or the episode is not there, so the caller keeps its old way.
+// season + episode - 1 (season 1 = absolute numbering). Later seasons are found by halving. Returns every row with
+// that number in order (an episode split for German TV has two: part 1 and part 2), or null when the site gives no
+// original numbers or the episode is not there, so the caller keeps its old way.
 export async function originalNumberPath(base, link, season, episode) {
     if (!(season >= 1) || !(episode >= 1)) return null;
     const cache = new Map();
     const start = await seasonRows(base, link, season, cache);
     if (!start.usable || start.first == null) return null;
     const target = start.first + episode - 1;
-    const hit = page => page.rows.find(r => r.jp === target);
-    if (target <= start.end) return hit(start) ? `${link}/staffel-${season}/episode-${hit(start).ep}` : null;
+    const hits = (page, s) => {
+        const rows = page.rows.filter(r => r.jp === target);
+        return rows.length ? rows.map(r => `${link}/staffel-${s}/episode-${r.ep}`) : null;
+    };
+    if (target <= start.end) return hits(start, season);
     let lo = season + 1, hi = start.last;
     while (lo <= hi) {
         const mid = (lo + hi) >> 1;
@@ -60,7 +64,7 @@ export async function originalNumberPath(base, link, season, episode) {
         if (!page.usable || page.first == null || page.first <= start.end) return null;
         if (target < page.first) hi = mid - 1;
         else if (target > page.end) lo = mid + 1;
-        else return hit(page) ? `${link}/staffel-${mid}/episode-${hit(page).ep}` : null;
+        else return hits(page, mid);
     }
     return null;
 }

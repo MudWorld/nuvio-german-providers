@@ -485,8 +485,11 @@ function originalNumberPath(base, link, season, episode) {
     const start = yield seasonRows(base, link, season, cache);
     if (!start.usable || start.first == null) return null;
     const target = start.first + episode - 1;
-    const hit = (page) => page.rows.find((r) => r.jp === target);
-    if (target <= start.end) return hit(start) ? `${link}/staffel-${season}/episode-${hit(start).ep}` : null;
+    const hits = (page, s) => {
+      const rows = page.rows.filter((r) => r.jp === target);
+      return rows.length ? rows.map((r) => `${link}/staffel-${s}/episode-${r.ep}`) : null;
+    };
+    if (target <= start.end) return hits(start, season);
     let lo = season + 1, hi = start.last;
     while (lo <= hi) {
       const mid = lo + hi >> 1;
@@ -494,7 +497,7 @@ function originalNumberPath(base, link, season, episode) {
       if (!page.usable || page.first == null || page.first <= start.end) return null;
       if (target < page.first) hi = mid - 1;
       else if (target > page.end) lo = mid + 1;
-      else return hit(page) ? `${link}/staffel-${mid}/episode-${hit(page).ep}` : null;
+      else return hits(page, mid);
     }
     return null;
   });
@@ -561,7 +564,7 @@ function getStreams(tmdbId, mediaType, season, episode) {
   return __async(this, null, function* () {
     try {
       const meta = yield getMeta(tmdbId, mediaType);
-      let path = null, series = null;
+      let path = null, series = null, parts = null;
       if (mediaType === "movie") path = yield findMovie(meta);
       else if (season != null && episode != null) {
         const queries = [].concat(...meta.titles.map((t) => [t, t.split(/\s[-–:]\s|:\s/)[0]])).filter((q, i, a) => q.length > 3 && a.indexOf(q) === i);
@@ -570,8 +573,8 @@ function getStreams(tmdbId, mediaType, season, episode) {
           if (series) break;
         }
         series = series || (yield bySlug(BASE, "/anime/stream/", meta));
-        const mapped = series ? yield originalNumberPath(BASE, series.link, season, episode).catch(() => null) : null;
-        if (mapped) path = mapped, series = null;
+        parts = series ? yield originalNumberPath(BASE, series.link, season, episode).catch(() => null) : null;
+        if (parts) path = parts[0], series = null;
         else if (series) path = `${series.link}/staffel-${season}/episode-${episode}`;
       }
       if (!path) return [];
@@ -580,19 +583,21 @@ function getStreams(tmdbId, mediaType, season, episode) {
         const split = yield splitSeasonPath(BASE, series.link, season, episode);
         if (split) page = yield episodePage(split);
       }
-      const { epUrl, $, links } = page;
-      const out = yield Promise.all(links.map((l) => __async(null, null, function* () {
-        const embed = yield followRedirect(BASE + l.url, epUrl).catch(() => null);
-        const lang = LANG[l.lang] || $(`.changeLanguageBox img[data-lang-key="${l.lang}"]`).attr("title") || "";
-        return (yield resolveEmbed(embed, epUrl)).map((s) => ({
-          name: "Aniworld",
+      const pages = [page];
+      if (parts && parts.length > 1) pages.push(...yield Promise.all(parts.slice(1).map((p) => episodePage(p).catch(() => null))));
+      const out = yield Promise.all(pages.filter(Boolean).map((pg, i) => Promise.all(pg.links.map((l) => __async(null, null, function* () {
+        const embed = yield followRedirect(BASE + l.url, pg.epUrl).catch(() => null);
+        const lang = LANG[l.lang] || pg.$(`.changeLanguageBox img[data-lang-key="${l.lang}"]`).attr("title") || "";
+        const name = pages.length > 1 ? `Aniworld \xB7 Teil ${i + 1}/${pages.length}` : "Aniworld";
+        return (yield resolveEmbed(embed, pg.epUrl)).map((s) => ({
+          name,
           title: `${s.host} \xB7 ${lang}`,
           url: s.url,
           quality: s.quality,
           headers: s.headers
         }));
-      })));
-      return [].concat(...out);
+      })))));
+      return [].concat(...out.map((part) => [].concat(...part)));
     } catch (e) {
       console.error(`[Aniworld] ${e.message}`);
     }
