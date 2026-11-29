@@ -117,9 +117,9 @@
     },
     {
       "provider": "arte",
-      "tmdb": 2649,
+      "tmdb": 823219,
       "type": "movie",
-      "title": "The Game"
+      "title": "Flow"
     },
     {
       "provider": "arte",
@@ -149,11 +149,9 @@
     },
     {
       "provider": "tele5",
-      "tmdb": 4629,
-      "type": "tv",
-      "season": 1,
-      "episode": 4,
-      "title": "Stargate SG-1",
+      "tmdb": 1216191,
+      "type": "movie",
+      "title": "Oddity",
       "datacenter": false
     },
     {
