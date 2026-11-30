@@ -564,6 +564,20 @@ function getStreams(tmdbId, mediaType, season, episode) {
       }
       series = series || (yield bySlug(BASE, "/serie/", meta));
       if (!series) return [];
+      const probe = yield getText(`${BASE}${series.link}/staffel-1/episode-1`).catch(() => "");
+      const gate = (probe.match(/data-redirect-gate-tier="([^"]*)"/) || [])[1];
+      if (gate && gate !== "none") {
+        console.error(`[Serienstream] hoster links need a captcha (${gate}), skipped`);
+        return [];
+      }
+      let aniworldBlocked = false;
+      yield getText(`${ANIWORLD}/anime/stream/${series.link.split("/").pop()}`).catch((e) => {
+        aniworldBlocked = !/HTTP 404/.test(e.message);
+      });
+      if (aniworldBlocked) {
+        console.error("[Serienstream] Aniworld numbers unavailable, skipped to avoid a wrong episode");
+        return [];
+      }
       const episodePage = (path) => __async(null, null, function* () {
         const epUrl = BASE + path;
         const $ = load(yield getText(epUrl).catch(() => ""));

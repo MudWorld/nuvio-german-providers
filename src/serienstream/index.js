@@ -19,6 +19,25 @@ async function getStreams(tmdbId, mediaType, season, episode) {
         }
         series = series || await bySlug(BASE, '/serie/', meta);
         if (!series) return [];
+        // Since 30.11.2026 s.to hands out hoster links only after a captcha (Cloudflare Turnstile / Altcha, the
+        // "redirect gate"); /r then answers a frame page instead of the redirect. A plugin cannot pass that, and
+        // trying costs requests (also on Aniworld) for nothing, so stop here while the gate is on.
+        const probe = await getText(`${BASE}${series.link}/staffel-1/episode-1`).catch(() => '');
+        const gate = (probe.match(/data-redirect-gate-tier="([^"]*)"/) || [])[1];
+        if (gate && gate !== 'none') {
+            console.error(`[Serienstream] hoster links need a captcha (${gate}), skipped`);
+            return [];
+        }
+        // Without Aniworld's numbers an anime would be counted the German way and open the wrong episode (asked for
+        // 65, got 63), so a blocked Aniworld (403) means no result rather than a wrong one.
+        let aniworldBlocked = false;
+        await getText(`${ANIWORLD}/anime/stream/${series.link.split('/').pop()}`).catch(e => {
+            aniworldBlocked = !/HTTP 404/.test(e.message);
+        });
+        if (aniworldBlocked) {
+            console.error('[Serienstream] Aniworld numbers unavailable, skipped to avoid a wrong episode');
+            return [];
+        }
         const episodePage = async path => {
             const epUrl = BASE + path;
             // an episode that does not exist answers 404
