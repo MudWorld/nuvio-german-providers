@@ -2,10 +2,16 @@ import { getText, provider } from '../../shared/http.js';
 import { getMeta } from '../../shared/tmdb.js';
 import { load, all } from '../../shared/dom.js';
 import { resolveEmbed } from '../../shared/extractors/index.js';
+import { askHelper, dropLink, saveLinks, storedLinks } from '../../shared/linkstore.js';
 import { bySlug, followRedirect, germanNumberPath, originalNumberRows, pickSeries, splitSeasonPath } from './common.js';
 
 const BASE = 'https://serienstream.to';
 const ANIWORLD = 'https://aniworld.to';
+const HOSTER_ORDER = ['voe', 'filemoon', 'vidmoly', 'vidoza', 'streamtape'];
+const HOSTER_RANK = name => {
+    const i = HOSTER_ORDER.indexOf(String(name || '').toLowerCase());
+    return i < 0 ? HOSTER_ORDER.length : i;
+};
 
 async function getStreams(tmdbId, mediaType, season, episode) {
     if (mediaType !== 'tv' || season == null || episode == null) return [];
@@ -19,19 +25,12 @@ async function getStreams(tmdbId, mediaType, season, episode) {
         }
         series = series || await bySlug(BASE, '/serie/', meta);
         if (!series) return [];
-        // Since 30.11.2026 s.to hands out hoster links only after a captcha (Cloudflare Turnstile / Altcha, the
-        // "redirect gate"); /r then answers a frame page instead of the redirect. A plugin cannot pass that, and
-        // trying costs requests (also on Aniworld) for nothing, so stop here while the gate is on.
-        const probe = await getText(`${BASE}${series.link}/staffel-1/episode-1`).catch(() => '');
-        const gate = (probe.match(/data-redirect-gate-tier="([^"]*)"/) || [])[1];
-        if (gate && gate !== 'none') {
-            console.error(`[Serienstream] hoster links need a captcha (${gate}), skipped`);
-            return [];
-        }
+        // data-redirect-gate-tier="turnstile" only names the captcha s.to shows once an IP opened too many hoster
+        // links; until then /r still redirects. So the links are tried and the search stops at the first captcha.
         // Without Aniworld's numbers an anime would be counted the German way and open the wrong episode (asked for
         // 65, got 63), so a blocked Aniworld (403) means no result rather than a wrong one.
         let aniworldBlocked = false;
-        await getText(`${ANIWORLD}/anime/stream/${series.link.split('/').pop()}`).catch(e => {
+        await getText(`${ANIWORLD}/anime/${series.link.split('/').pop()}`).catch(e => {
             aniworldBlocked = !/HTTP 404/.test(e.message);
         });
         if (aniworldBlocked) {
@@ -45,14 +44,16 @@ async function getStreams(tmdbId, mediaType, season, episode) {
             // "Provider" links always answer 410
             const links = all($, '.link-wrapper button').filter(b => b.attr('data-provider-name') !== 'Provider').map(b => ({
                 url: b.attr('data-play-url'), lang: b.attr('data-language-label'), langId: b.attr('data-language-id'),
-            }));
+                provider: b.attr('data-provider-name') || '',
+            })).filter(l => l.url && !/dood/i.test(l.provider))
+                .sort((x, y) => HOSTER_RANK(x.provider) - HOSTER_RANK(y.provider));
             return { epUrl, links };
         };
         // Anime that Aniworld also lists (Detektiv Conan): Serienstream counts the German way like Aniworld, whose rows
         // name the original number the apps ask for and the German one. So look up the German number(s) there and
         // open the row(s) Serienstream tags with it; an episode split for German TV gives part 1 and part 2.
         let parts = null;
-        const aw = await originalNumberRows(ANIWORLD, `/anime/stream/${series.link.split('/').pop()}`, season, episode).catch(() => null);
+        const aw = await originalNumberRows(ANIWORLD, `/anime/${series.link.split('/').pop()}`, season, episode).catch(() => null);
         if (aw && aw.every(r => r.de != null)) {
             const found = await Promise.all(aw.map(r => germanNumberPath(BASE, series.link, r.de).catch(() => null)));
             if (found.every(Boolean)) parts = found;
@@ -68,20 +69,62 @@ async function getStreams(tmdbId, mediaType, season, episode) {
             pages = [page];
         }
         const result = [];
-        for (const [i, { epUrl, links }] of pages.entries()) {
-            const name = pages.length > 1 ? `Serienstream · Teil ${i + 1}/${pages.length}` : 'Serienstream';
-            // s.to shows a captcha instead of redirecting after ~10 links per IP, so spend links on German first
-            // (1 = Deutsch, 3 = Ger-Sub, 2 = Englisch) and only fall back to the next language if nothing played
-            for (const langId of ['1', '3', '2']) {
-                const out = await Promise.all(links.filter(l => l.langId === langId).map(async l => {
-                    const embed = await followRedirect(BASE + l.url, epUrl).catch(() => null);
-                    return (await resolveEmbed(embed, epUrl)).map(s => ({
-                        name, title: `${s.host} · ${l.lang}`, url: s.url, quality: s.quality, headers: s.headers,
-                    }));
-                }));
-                const streams = [].concat(...out);
-                if (streams.length) { result.push(...streams); break; }
+        let gated = false;
+        const missing = [];
+        const nameOf = i => (pages.length > 1 ? `Serienstream · Teil ${i + 1}/${pages.length}` : 'Serienstream');
+        const keyOf = i => 'serienstream:' + pages[i].epUrl.slice(BASE.length);
+        // links from the family's link store (sync.mudworld.space) before asking s.to
+        const fromStore = async (i, links) => {
+            let found = 0;
+            const sorted = links.slice().sort((x, y) => (/^deutsch$/i.test(x.lang) ? 0 : 10) + HOSTER_RANK(x.provider)
+                - ((/^deutsch$/i.test(y.lang) ? 0 : 10) + HOSTER_RANK(y.provider)));
+            for (const l of sorted) {
+                if (found >= 2) break;
+                const streams = await resolveEmbed(l.embed, pages[i].epUrl);
+                if (!streams.length) { await dropLink(keyOf(i), l.embed); continue; }
+                found++;
+                result.push(...streams.map(st => ({
+                    name: nameOf(i), title: `${st.host} · ${l.lang}`, url: st.url, quality: st.quality, headers: st.headers,
+                })));
             }
+            return found;
+        };
+        for (const [i, { epUrl, links }] of pages.entries()) {
+            if (await fromStore(i, await storedLinks(keyOf(i)))) continue;
+            if (gated) { missing.push(i); continue; }
+            const name = nameOf(i);
+            const fresh = [];
+            // s.to shows a captcha instead of redirecting after a few links per IP, so spend links on German first
+            // (1 = Deutsch, 3 = Ger-Sub, 2 = Englisch), one after the other, at most two working hosters, and stop
+            // at the first captcha page
+            for (const langId of ['1', '3', '2']) {
+                let found = 0;
+                for (const l of links.filter(x => x.langId === langId)) {
+                    if (found >= 2) break;
+                    const embed = await followRedirect(BASE + l.url, epUrl).catch(() => null);
+                    if (!embed || /serienstream\.to|s\.to\//i.test(embed)) {
+                        gated = true;
+                        console.error('[Serienstream] hoster links need a captcha right now, asking the captcha helper');
+                        break;
+                    }
+                    const streams = (await resolveEmbed(embed, epUrl)).map(st => ({
+                        name, title: `${st.host} · ${l.lang}`, url: st.url, quality: st.quality, headers: st.headers,
+                    }));
+                    if (streams.length) {
+                        found++;
+                        fresh.push({ provider: l.provider, lang: l.lang, embed });
+                    }
+                    result.push(...streams);
+                }
+                if (found || gated) break;
+            }
+            await saveLinks(keyOf(i), fresh);
+            if (!fresh.length && gated) missing.push(i);
+        }
+        if (missing.length) {
+            const keys = missing.map(keyOf);
+            const answered = await askHelper(keys, missing.map(i => pages[i].epUrl), 14000);
+            for (const [j, i] of missing.entries()) if (answered[keys[j]]) await fromStore(i, answered[keys[j]]);
         }
         if (result.length) return result;
     } catch (e) {

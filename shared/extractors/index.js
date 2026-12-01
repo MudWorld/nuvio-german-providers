@@ -9,7 +9,9 @@ const HOSTS = [
     [h.streamwish, ['streamwish', 'luluvdo.com', 'streamruby.com', 'savefiles.com', 'wishembed', 'swdyu.com', 'strwish']],
     [h.lulustream, ['lulustream.com', 'luluvdoo.com']],
     [h.mixdrop, ['mixdrop', 'mixdrp', 'mxdrop', 'mdy48tn97.com']],
-    [h.filemoon, ['filemoon']],
+    [h.filemoon, ['filemoon', 'byse', 'bysezejataos.com']],
+    [h.gupload, ['gupload.xyz']],
+    [h.vidmoly, ['vidmoly']],
     [h.vidoza, ['vidoza.net', 'videzz.net']],
     [h.streamtape, ['streamtape', 'watchadsontape.com', 'shavetape.cash']],
 ];

@@ -173,31 +173,68 @@ function jwplayer(script, base) {
 
 // shared/extractors/hosters.js
 var CryptoJS = require("crypto-js");
+function voeDecode(encoded) {
+  let s = encoded.replace(/[a-zA-Z]/g, (c) => {
+    const base = c <= "Z" ? 65 : 97;
+    return String.fromCharCode((c.charCodeAt(0) - base + 13) % 26 + base);
+  });
+  for (const p of ["@$", "^^", "~@", "%?", "*~", "!!", "#&"]) s = s.split(p).join("_");
+  s = atob(s.replace(/_/g, ""));
+  s = s.split("").map((c) => String.fromCharCode(c.charCodeAt(0) - 3)).reverse().join("");
+  return JSON.parse(atob(s));
+}
+function voeData(html) {
+  const blocks = html.match(/<script\b[^>]*\btype\s*=\s*["']application\/json["'][^>]*>[\s\S]*?<\/script>/gi) || [];
+  for (const block of blocks) {
+    let payload;
+    try {
+      payload = JSON.parse(block.replace(/^<script[^>]*>|<\/script>$/gi, "").trim());
+    } catch (e) {
+      continue;
+    }
+    for (const encoded of Array.isArray(payload) ? payload : [payload]) {
+      if (typeof encoded !== "string") continue;
+      try {
+        const data = voeDecode(encoded);
+        if (data && (data.source || data.direct_access_url)) return data;
+      } catch (e) {
+      }
+    }
+  }
+  const a168c = (html.match(/var a168c='([^']+)'/) || [])[1];
+  if (a168c) {
+    try {
+      const data = voeDecode(a168c);
+      if (data && data.source) return data;
+    } catch (e) {
+    }
+  }
+  const hls = (html.match(/'hls': '([^']+)'/) || [])[1];
+  return hls ? { source: hls } : null;
+}
 function voe(url, referer) {
   return __async(this, null, function* () {
     let html = yield fetchPage(url, { Referer: referer || url });
-    const redirect = html.match(/window\.location\.href\s*=\s*'([^']+)';/);
-    if (redirect) {
-      url = redirect[1];
-      html = yield fetchPage(url, { Referer: referer || url });
+    let data = voeData(html);
+    if (!data) {
+      const redirect = html.match(/['"](\s*https?:\/\/[^'"<>\s]+\/e\/[^'"<>\s]+)['"]/) || html.match(/(?:location\.href|window\.location(?:\.href)?)\s*=\s*['"](https?:\/\/[^'"<>\s]+)['"]/);
+      if (redirect && redirect[1].trim() !== url) {
+        url = redirect[1].trim();
+        html = yield fetchPage(url, { Referer: referer || url });
+        data = voeData(html);
+      }
     }
-    const json = (html.match(/<script type="application\/json">([\s\S]*?)<\/script>/) || [])[1];
-    if (!json) return [];
-    let s = json.trim().replace(/^\["/, "").replace(/"\]$/, "");
-    s = s.replace(/[a-zA-Z]/g, (c) => {
-      const base = c <= "Z" ? 65 : 97;
-      return String.fromCharCode((c.charCodeAt(0) - base + 13) % 26 + base);
-    });
-    for (const p of ["@$", "^^", "~@", "%?", "*~", "!!", "#&"]) s = s.split(p).join("_");
-    s = atob(s.replace(/_/g, ""));
-    s = s.split("").map((c) => String.fromCharCode(c.charCodeAt(0) - 3)).reverse().join("");
-    const data = JSON.parse(atob(s));
+    if (!data) {
+      const m3u8 = (html.match(/https?:\/\/[^\s'"<>]+?\.m3u8[^\s'"<>]*/) || [])[0];
+      if (m3u8) data = { source: m3u8 };
+    }
+    if (!data) return [];
     const headers = { Referer: origin(url) + "/", Origin: origin(url) };
     const out = [];
     if (data.source) out.push({ url: data.source, quality: "auto", headers });
     if (data.direct_access_url) out.push({ url: data.direct_access_url, quality: "auto", headers: { Referer: url } });
     const file = (html.match(/<title>Watch ([^<|]*)/) || [])[1];
-    if (file) for (const s2 of out) fileNames[s2.url] = file;
+    if (file) for (const s of out) fileNames[s.url] = file;
     return out;
   });
 }
@@ -249,7 +286,17 @@ function vidhidepro(url, referer) {
     const embed = url.replace(/\/(d|download|file|f)\//, "/v/");
     const html = yield fetchPage(embed, { Referer: referer || embed });
     const script = unpack(html) || scripts(html).find((s) => s.includes("sources:")) || "";
-    return jwplayer(script, embed).map((s) => Object.assign(s, { headers: { Referer: origin(embed) + "/", Origin: origin(embed) } }));
+    const headers = { Referer: origin(embed) + "/", Origin: origin(embed) };
+    const links = (script.match(/var\s+links\s*=\s*(\{[^}]+\})/) || [])[1];
+    if (links) {
+      try {
+        const map = JSON.parse(links);
+        const urls = ["hls4", "hls3", "hls2"].map((k) => map[k]).filter((u) => typeof u === "string" && u).map((u) => u.startsWith("/") ? origin(embed) + u : u);
+        if (urls.length) return urls.map((u) => ({ url: u, quality: "auto", headers }));
+      } catch (e) {
+      }
+    }
+    return jwplayer(script, embed).map((s) => Object.assign(s, { headers }));
   });
 }
 function streamwish(url, referer) {
@@ -267,8 +314,61 @@ function mixdrop(url) {
     return link ? [{ url: link.startsWith("//") ? "https:" + link : link, quality: "auto", headers: { Referer: url, "User-Agent": UA } }] : [];
   });
 }
+var b64url = (s) => CryptoJS.enc.Base64.parse(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4));
+function gcmDecrypt(key, ivText, payloadText) {
+  const iv = b64url(ivText);
+  const data = b64url(payloadText);
+  if (iv.sigBytes !== 12 || data.sigBytes <= 16) return null;
+  const ciphertext = CryptoJS.lib.WordArray.create(data.words.slice(0), data.sigBytes - 16);
+  ciphertext.clamp();
+  const counter = CryptoJS.lib.WordArray.create(iv.words.slice(0, 3).concat([2]), 16);
+  const plain = aesDecrypt(ciphertext, key, { iv: counter, mode: CryptoJS.mode.CTR, padding: CryptoJS.pad.NoPadding });
+  return JSON.parse(plain.toString(CryptoJS.enc.Utf8));
+}
+function byse(url) {
+  return __async(this, null, function* () {
+    const code = (url.match(/\/[de]\/([a-zA-Z0-9]+)/) || [])[1];
+    if (!code) return [];
+    let playback;
+    try {
+      playback = (yield getJson(`${origin(url)}/api/videos/${code}`, { headers: { "User-Agent": UA, Referer: url } })).playback;
+    } catch (e) {
+      return [];
+    }
+    if (!playback || !Array.isArray(playback.key_parts)) return [];
+    const parts = playback.key_parts.filter(Boolean).map(b64url);
+    const join = (a, b) => CryptoJS.lib.WordArray.create().concat(a).concat(b);
+    const keys = [];
+    const version = parseInt(playback.version, 10);
+    if (version > 0 && version <= parts.length) keys.push(join(parts[version - 1], parts[parts.length - version]));
+    const halves = parts.filter((p) => p.sigBytes === 16);
+    if (halves.length === 2) keys.push(join(halves[0], halves[1]), join(halves[1], halves[0]));
+    for (const key of keys.filter((k) => k.sigBytes === 32)) {
+      for (const [ivProp, payloadProp] of [["iv", "payload"], ["iv2", "payload2"]]) {
+        if (!playback[ivProp] || !playback[payloadProp]) continue;
+        let data;
+        try {
+          data = gcmDecrypt(key, playback[ivProp], playback[payloadProp]);
+        } catch (e) {
+          continue;
+        }
+        if (!data) continue;
+        const headers = { Referer: origin(url) + "/", Origin: origin(url) };
+        const sources2 = Array.isArray(data.sources) ? data.sources.filter((s) => s && s.url) : [];
+        if (sources2.length) {
+          return sources2.sort((a, b) => (b.height || 0) - (a.height || 0)).map((s) => ({ url: s.url, quality: s.height ? `${s.height}p` : quality(s.label), headers }));
+        }
+        const single = data.source || data.file;
+        if (single) return [{ url: single, quality: "auto", headers }];
+      }
+    }
+    return [];
+  });
+}
 function filemoon(url, referer) {
   return __async(this, null, function* () {
+    const api = yield byse(url);
+    if (api.length) return api;
     const headers = { Referer: url, "Sec-Fetch-Dest": "iframe", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Site": "cross-site" };
     let html = yield fetchPage(url, headers);
     const iframe = (html.match(/<iframe[^>]+src="([^"]+)"/) || [])[1];
@@ -281,7 +381,35 @@ function vidoza(url) {
     const html = yield fetchPage(url);
     const line = (html.match(/sourcesCode:\s*(\[[^\n]*\])/) || [])[1];
     if (!line) return [];
-    return JSON.parse(line.replace(/"?(src|type|label|res)"?\s*:/g, '"$1":')).map((s) => ({ url: s.src, quality: quality(s.res || s.label), headers: { Referer: url } }));
+    try {
+      return JSON.parse(line.replace(/"?(src|type|label|res)"?\s*:/g, '"$1":')).map((s) => ({ url: s.src, quality: quality(s.res || s.label), headers: { Referer: url } }));
+    } catch (e) {
+      const src = (html.match(/src:\s*"([^"]+)"/) || [])[1];
+      return src ? [{ url: src, quality: "auto", headers: { Referer: url } }] : [];
+    }
+  });
+}
+function gupload(url) {
+  return __async(this, null, function* () {
+    const html = yield fetchPage(url);
+    const parts = (html.match(/var\s+_p\s*=\s*\[((?:\s*'[^']+'\s*,?)+)\]/) || [])[1];
+    const config = (html.match(/var\s+_cfg\s*=\s*_dp\('([^']+)'\)/) || [])[1];
+    if (!parts || !config || config.indexOf("~") < 0) return [];
+    const key = (parts.match(/'([^']+)'/g) || []).map((p) => p.slice(1, -1)).join("");
+    if (!key) return [];
+    const cipher = atob(config.slice(config.indexOf("~") + 1));
+    let plain = "";
+    for (let i = 0; i < cipher.length; i++) plain += String.fromCharCode(cipher.charCodeAt(i) ^ key.charCodeAt(i % key.length));
+    const videoUrl = JSON.parse(plain).videoUrl;
+    return typeof videoUrl === "string" && videoUrl.startsWith("https") ? [{ url: videoUrl, quality: "auto", headers: { Referer: origin(url) + "/" } }] : [];
+  });
+}
+function vidmoly(url) {
+  return __async(this, null, function* () {
+    const html = yield fetchPage(url, { Referer: "https://vidmoly.biz" });
+    const file = (scripts(html).join("\n").match(/file\s*:\s*['"]([^'"]+?\.m3u8[^'"]*)['"]/) || [])[1];
+    if (file) return [{ url: file, quality: "auto", headers: { Referer: "https://vidmoly.biz/", Origin: "https://vidmoly.biz" } }];
+    return jwplayer(scripts(html).find((s) => s.includes("sources:")) || "", url).map((s) => Object.assign(s, { headers: { Referer: "https://vidmoly.biz/", Origin: "https://vidmoly.biz" } }));
   });
 }
 function streamtape(url) {
@@ -310,6 +438,11 @@ function sniff(url, referer) {
   return __async(this, null, function* () {
     const html = yield fetchPage(url, { Referer: referer || url });
     if (html.includes("/pass_md5/")) return dood(url);
+    if (/byse|filemoon|\/api\/videos\//i.test(html)) {
+      const api = yield byse(url);
+      if (api.length) return api;
+    }
+    if (html.includes("var _cfg") && html.includes("_dp(")) return gupload(url);
     if (html.includes('"/api/stream"') && html.includes("filecode")) {
       const d = yield getJson(origin(url) + "/api/stream", { method: "POST", body: JSON.stringify({ filecode: url.split("/").filter(Boolean).pop(), device: "web" }), headers: { "Content-Type": "application/json", Referer: url } });
       return d.streaming_url ? [{ url: d.streaming_url, quality: "auto", headers: { Referer: origin(url) + "/" } }] : [];
@@ -343,7 +476,9 @@ var HOSTS = [
   [streamwish, ["streamwish", "luluvdo.com", "streamruby.com", "savefiles.com", "wishembed", "swdyu.com", "strwish"]],
   [lulustream, ["lulustream.com", "luluvdoo.com"]],
   [mixdrop, ["mixdrop", "mixdrp", "mxdrop", "mdy48tn97.com"]],
-  [filemoon, ["filemoon"]],
+  [filemoon, ["filemoon", "byse", "bysezejataos.com"]],
+  [gupload, ["gupload.xyz"]],
+  [vidmoly, ["vidmoly"]],
   [vidoza, ["vidoza.net", "videzz.net"]],
   [streamtape, ["streamtape", "watchadsontape.com", "shavetape.cash"]]
 ];

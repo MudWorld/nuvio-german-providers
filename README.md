@@ -31,7 +31,7 @@ https://invalidpandaa.github.io/nuvio-german-providers/manifest.json
 | FilmFrei24, Filmo, FlixiTV, KellerKino, Megakino, FilmPalast, Moflix, Huhu | Filme (teils Serien) | über Hoster wie VOE, Vidara, VidSonic, FireStream … |
 | HDFilme | Filme | derzeit abgeschaltet: SuperVideo, MixDrop und Dood sperren Apps, Dropload geht nur ohne IPv6 |
 | KinoKing | Serien | Filme sind abgeschaltet: die Filmseite braucht 12–20 s pro Abruf |
-| Serienstream, Aniworld | Serien / Anime | s.to zeigt nach ~10 Links pro IP ein Captcha, dann fehlen weitere Links |
+| Serienstream, Aniworld | Serien / Anime | beide zeigen nach wenigen Hoster-Links pro IP ein Captcha; die Plugins fragen deshalb nur wenige Links (beste Sprache, VOE/Filemoon/Vidmoly zuerst) und hören beim Captcha auf |
 
 
 
@@ -39,4 +39,7 @@ https://invalidpandaa.github.io/nuvio-german-providers/manifest.json
 
 GPL-3.0-or-later. Seiten-Logik nach [Bnyro/GermanProviders](https://github.com/Bnyro/GermanProviders) (GPL-3.0),
 Hoster-Decoder nach [recloudstream/cloudstream](https://github.com/recloudstream/cloudstream) (GPL-3.0).
+Weitere Hoster-Auslesung (VOE-Varianten, Filemoon/Byse mit AES-GCM, GUpload, Vidmoly, VidHide-Links) und die neue
+Aniworld-Suche nach [phoenixthrush/AniWorld-Downloader](https://github.com/phoenixthrush/AniWorld-Downloader)
+(MIT License, Copyright (c) 2024-2026 phoenixthrush, Tmaster055, SiroxCW, Yezun-hikari).
 Die Plugins hosten keine Inhalte, sie verhalten sich wie ein Browser, der öffentlich erreichbare Seiten aufruft.

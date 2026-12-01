@@ -24,7 +24,11 @@ export async function pickSeries(items, meta, base) {
 // [Episode 053]"). The German broadcast split some episodes in two, so the row numbers drift away from the
 // original numbers that TMDB and the apps use (Detektiv Conan: one season, 1221 episodes).
 const numberIn = (re, text) => { const m = re.exec(text); return m ? +m[1] : null; };
-export const ANIWORLD_ROWS = html => [...html.matchAll(/data-episode-season-id="(\d+)"[\s\S]*?<\/tr>/g)].map(m => ({
+// since 12/2026: <tr class="episode-row" onclick="window.location='/anime/<slug>/staffel-1/episode-5'">; before: data-episode-season-id
+export const ANIWORLD_ROWS = html => [
+    ...html.matchAll(/class="episode-row[^"]*"[^>]*staffel-\d+\/episode-(\d+)'[\s\S]*?<\/tr>/g),
+    ...html.matchAll(/data-episode-season-id="(\d+)"[\s\S]*?<\/tr>/g),
+].map(m => ({
     ep: +m[1], num: numberIn(/\[(?:JP )?Episode (\d+)\]/, m[0]), de: numberIn(/\[DE (?:Episode )?(\d+)\]/, m[0]),
 }));
 export const SERIENSTREAM_ROWS = html => [...html.matchAll(/staffel-\d+\/episode-(\d+)'"\s*>[\s\S]*?<\/tr>/g)].map(m => ({
