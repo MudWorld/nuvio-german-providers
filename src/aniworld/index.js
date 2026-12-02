@@ -3,7 +3,7 @@ import { getMeta } from '../../shared/tmdb.js';
 import { norm } from '../../shared/match.js';
 import { load, all } from '../../shared/dom.js';
 import { resolveEmbed } from '../../shared/extractors/index.js';
-import { askHelper, dropLink, saveLinks, storedLinks } from '../../shared/linkstore.js';
+import { askHelper, dropLink, fromTmdbStore, LINK_LIMIT, saveLinks, saveTmdbLinks, storedLinks } from '../../shared/linkstore.js';
 import { bySlug, followRedirect, originalNumberPath, pickSeries, splitSeasonPath } from '../serienstream/common.js';
 
 const BASE = 'https://aniworld.to';
@@ -84,8 +84,15 @@ async function episodePage(path) {
     return { epUrl, $, links };
 }
 
+const PREFETCH = LINK_LIMIT > 2;
+
 async function getStreams(tmdbId, mediaType, season, episode) {
     try {
+        // prefetched (or already watched by someone in the family): straight from the link store, no request to Aniworld
+        if (!PREFETCH) {
+            const fast = await fromTmdbStore('aniworld', 'Aniworld', tmdbId, season, episode, resolveEmbed, BASE + '/');
+            if (fast.length) return fast;
+        }
         const meta = await getMeta(tmdbId, mediaType);
         let path = null, series = null, parts = null;
         if (mediaType === 'movie') path = await findMovie(meta);
@@ -118,6 +125,7 @@ async function getStreams(tmdbId, mediaType, season, episode) {
         const out = [];
         const valid = pages.filter(Boolean);
         const nameOf = i => (valid.length > 1 ? `Aniworld · Teil ${i + 1}/${valid.length}` : 'Aniworld');
+        const worked = valid.map(() => []);
         const fromStore = async (i, key, links) => {
             let found = 0;
             const sorted = links.slice().sort((x, y) => storeRank(x) - storeRank(y));
@@ -126,6 +134,7 @@ async function getStreams(tmdbId, mediaType, season, episode) {
                 const streams = await resolveEmbed(l.embed, valid[i].epUrl);
                 if (!streams.length) { await dropLink(key, l.embed); continue; }
                 found++;
+                worked[i].push({ provider: l.provider, lang: l.lang, embed: l.embed });
                 out.push(...streams.map(st => ({
                     name: nameOf(i), title: `${st.host} · ${l.lang}`, url: st.url, quality: st.quality, headers: st.headers,
                 })));
@@ -137,13 +146,13 @@ async function getStreams(tmdbId, mediaType, season, episode) {
         for (let i = 0; i < valid.length; i++) {
             const pg = valid[i];
             const key = 'aniworld:' + pg.epUrl.slice(BASE.length);
-            if (await fromStore(i, key, await storedLinks(key))) continue;
+            if (!PREFETCH && await fromStore(i, key, await storedLinks(key))) continue;
             if (gated) { missing.push(i); continue; }
             const usable = pg.links.filter(l => !SKIP_HOSTER.test(l.provider || ''));
             const bestRank = usable.length ? Math.min(...usable.map(l => langOf(l).rank)) : 0;
             const fresh = [];
             for (const l of usable.filter(x => langOf(x).rank === bestRank)) {
-                if (fresh.length >= 2) break;
+                if (fresh.length >= LINK_LIMIT) break;
                 const embed = await followRedirect(BASE + l.url, pg.epUrl).catch(() => null);
                 if (!embed || /aniworld\.to/i.test(embed)) {
                     gated = true;
@@ -158,6 +167,7 @@ async function getStreams(tmdbId, mediaType, season, episode) {
                 fresh.push({ provider: l.provider || streams[0].title.split(' · ')[0], lang, embed });
                 out.push(...streams);
             }
+            worked[i].push(...fresh);
             await saveLinks(key, fresh);
             if (!fresh.length && gated) missing.push(i);
         }
@@ -166,6 +176,7 @@ async function getStreams(tmdbId, mediaType, season, episode) {
             const answered = await askHelper(keys, missing.map(i => valid[i].epUrl), 14000);
             for (const [j, i] of missing.entries()) if (answered[keys[j]]) await fromStore(i, keys[j], answered[keys[j]]);
         }
+        await saveTmdbLinks('aniworld', tmdbId, mediaType === 'movie' ? 0 : season, mediaType === 'movie' ? 0 : episode, worked);
         return out;
     } catch (e) {
         console.error(`[Aniworld] ${e.message}`);

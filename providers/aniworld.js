@@ -99,8 +99,8 @@ function provider(getStreams2) {
           });
           cancel(timer);
         }
-        const rank = (lang) => lang === "Deutsch" ? 0 : /dt\. UT|OmU/.test(lang) ? 1 : 2;
-        return streams.map(decorate).map((d, i) => [rank(d.lang), i, d.stream]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((d) => d[2]);
+        const rank2 = (lang) => lang === "Deutsch" ? 0 : /dt\. UT|OmU/.test(lang) ? 1 : 2;
+        return streams.map(decorate).map((d, i) => [rank2(d.lang), i, d.stream]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((d) => d[2]);
       });
     }
   };
@@ -605,6 +605,41 @@ function dropLink(key, embed) {
     }
   });
 }
+var tmdbKey = (site, tmdbId, season, episode, part) => `${site}:tmdb/${tmdbId}/${season || 0}/${episode || 0}/p${part}`;
+var LINK_LIMIT = typeof process !== "undefined" && process.env && process.env.WP_PREFETCH ? 8 : 2;
+var RANK = ["voe", "filemoon", "vidmoly", "vidoza", "streamtape"];
+var rank = (l) => (/^deutsch$/i.test(l.lang || "") ? 0 : /dt\.|deutsch/i.test(l.lang || "") ? 10 : 20) + (RANK.indexOf(String(l.provider || "").toLowerCase()) + 1 || RANK.length + 1);
+function fromTmdbStore(site, label, tmdbId, season, episode, resolveEmbed2, referer) {
+  return __async(this, null, function* () {
+    const parts = yield Promise.all([1, 2, 3].map((p) => storedLinks(tmdbKey(site, tmdbId, season, episode, p))));
+    const count = parts.findIndex((p) => !p.length);
+    const used = count < 0 ? parts : parts.slice(0, count);
+    if (!used.length) return [];
+    const out = [];
+    for (const [i, links] of used.entries()) {
+      const name = used.length > 1 ? `${label} \xB7 Teil ${i + 1}/${used.length}` : label;
+      let found = 0;
+      for (const l of links.slice().sort((x, y) => rank(x) - rank(y))) {
+        if (found >= 2) break;
+        const streams = yield resolveEmbed2(l.embed, referer);
+        if (!streams.length) {
+          yield dropLink(tmdbKey(site, tmdbId, season, episode, i + 1), l.embed);
+          continue;
+        }
+        found++;
+        out.push(...streams.map((st) => ({ name, title: `${st.host} \xB7 ${l.lang}`, url: st.url, quality: st.quality, headers: st.headers })));
+      }
+      if (!found) return [];
+    }
+    return out;
+  });
+}
+function saveTmdbLinks(site, tmdbId, season, episode, partLinks) {
+  return __async(this, null, function* () {
+    if (!partLinks.length || partLinks.some((l) => !l.length)) return;
+    yield Promise.all(partLinks.map((links, i) => saveLinks(tmdbKey(site, tmdbId, season, episode, i + 1), links)));
+  });
+}
 function askHelper(keys, pages, maxMs = 2e4) {
   return __async(this, null, function* () {
     try {
@@ -796,9 +831,14 @@ function episodePage(path) {
     return { epUrl, $, links };
   });
 }
+var PREFETCH = LINK_LIMIT > 2;
 function getStreams(tmdbId, mediaType, season, episode) {
   return __async(this, null, function* () {
     try {
+      if (!PREFETCH) {
+        const fast = yield fromTmdbStore("aniworld", "Aniworld", tmdbId, season, episode, resolveEmbed, BASE + "/");
+        if (fast.length) return fast;
+      }
       const meta = yield getMeta(tmdbId, mediaType);
       let path = null, series = null, parts = null;
       if (mediaType === "movie") path = yield findMovie(meta);
@@ -824,6 +864,7 @@ function getStreams(tmdbId, mediaType, season, episode) {
       const out = [];
       const valid = pages.filter(Boolean);
       const nameOf = (i) => valid.length > 1 ? `Aniworld \xB7 Teil ${i + 1}/${valid.length}` : "Aniworld";
+      const worked = valid.map(() => []);
       const fromStore = (i, key, links) => __async(null, null, function* () {
         let found = 0;
         const sorted = links.slice().sort((x, y) => storeRank(x) - storeRank(y));
@@ -835,6 +876,7 @@ function getStreams(tmdbId, mediaType, season, episode) {
             continue;
           }
           found++;
+          worked[i].push({ provider: l.provider, lang: l.lang, embed: l.embed });
           out.push(...streams.map((st) => ({
             name: nameOf(i),
             title: `${st.host} \xB7 ${l.lang}`,
@@ -850,7 +892,7 @@ function getStreams(tmdbId, mediaType, season, episode) {
       for (let i = 0; i < valid.length; i++) {
         const pg = valid[i];
         const key = "aniworld:" + pg.epUrl.slice(BASE.length);
-        if (yield fromStore(i, key, yield storedLinks(key))) continue;
+        if (!PREFETCH && (yield fromStore(i, key, yield storedLinks(key)))) continue;
         if (gated) {
           missing.push(i);
           continue;
@@ -859,7 +901,7 @@ function getStreams(tmdbId, mediaType, season, episode) {
         const bestRank = usable.length ? Math.min(...usable.map((l) => langOf(l).rank)) : 0;
         const fresh = [];
         for (const l of usable.filter((x) => langOf(x).rank === bestRank)) {
-          if (fresh.length >= 2) break;
+          if (fresh.length >= LINK_LIMIT) break;
           const embed = yield followRedirect(BASE + l.url, pg.epUrl).catch(() => null);
           if (!embed || /aniworld\.to/i.test(embed)) {
             gated = true;
@@ -878,6 +920,7 @@ function getStreams(tmdbId, mediaType, season, episode) {
           fresh.push({ provider: l.provider || streams[0].title.split(" \xB7 ")[0], lang, embed });
           out.push(...streams);
         }
+        worked[i].push(...fresh);
         yield saveLinks(key, fresh);
         if (!fresh.length && gated) missing.push(i);
       }
@@ -886,6 +929,7 @@ function getStreams(tmdbId, mediaType, season, episode) {
         const answered = yield askHelper(keys, missing.map((i) => valid[i].epUrl), 14e3);
         for (const [j, i] of missing.entries()) if (answered[keys[j]]) yield fromStore(i, keys[j], answered[keys[j]]);
       }
+      yield saveTmdbLinks("aniworld", tmdbId, mediaType === "movie" ? 0 : season, mediaType === "movie" ? 0 : episode, worked);
       return out;
     } catch (e) {
       console.error(`[Aniworld] ${e.message}`);

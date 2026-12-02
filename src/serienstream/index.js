@@ -2,7 +2,7 @@ import { getText, provider } from '../../shared/http.js';
 import { getMeta } from '../../shared/tmdb.js';
 import { load, all } from '../../shared/dom.js';
 import { resolveEmbed } from '../../shared/extractors/index.js';
-import { askHelper, dropLink, saveLinks, storedLinks } from '../../shared/linkstore.js';
+import { askHelper, dropLink, fromTmdbStore, LINK_LIMIT, saveLinks, saveTmdbLinks, storedLinks } from '../../shared/linkstore.js';
 import { bySlug, followRedirect, germanNumberPath, originalNumberRows, pickSeries, splitSeasonPath } from './common.js';
 
 const BASE = 'https://serienstream.to';
@@ -15,7 +15,13 @@ const HOSTER_RANK = name => {
 
 async function getStreams(tmdbId, mediaType, season, episode) {
     if (mediaType !== 'tv' || season == null || episode == null) return [];
+    const prefetch = LINK_LIMIT > 2;
     try {
+        // prefetched (or already watched by someone in the family): straight from the link store, no request to s.to
+        if (!prefetch) {
+            const fast = await fromTmdbStore('serienstream', 'Serienstream', tmdbId, season, episode, resolveEmbed, BASE + '/');
+            if (fast.length) return fast;
+        }
         const meta = await getMeta(tmdbId, mediaType);
         let series = null;
         for (const q of meta.titles) {
@@ -74,6 +80,7 @@ async function getStreams(tmdbId, mediaType, season, episode) {
         const nameOf = i => (pages.length > 1 ? `Serienstream · Teil ${i + 1}/${pages.length}` : 'Serienstream');
         const keyOf = i => 'serienstream:' + pages[i].epUrl.slice(BASE.length);
         // links from the family's link store (sync.mudworld.space) before asking s.to
+        const worked = pages.map(() => []);
         const fromStore = async (i, links) => {
             let found = 0;
             const sorted = links.slice().sort((x, y) => (/^deutsch$/i.test(x.lang) ? 0 : 10) + HOSTER_RANK(x.provider)
@@ -83,6 +90,7 @@ async function getStreams(tmdbId, mediaType, season, episode) {
                 const streams = await resolveEmbed(l.embed, pages[i].epUrl);
                 if (!streams.length) { await dropLink(keyOf(i), l.embed); continue; }
                 found++;
+                worked[i].push({ provider: l.provider, lang: l.lang, embed: l.embed });
                 result.push(...streams.map(st => ({
                     name: nameOf(i), title: `${st.host} · ${l.lang}`, url: st.url, quality: st.quality, headers: st.headers,
                 })));
@@ -90,7 +98,7 @@ async function getStreams(tmdbId, mediaType, season, episode) {
             return found;
         };
         for (const [i, { epUrl, links }] of pages.entries()) {
-            if (await fromStore(i, await storedLinks(keyOf(i)))) continue;
+            if (!prefetch && await fromStore(i, await storedLinks(keyOf(i)))) continue;
             if (gated) { missing.push(i); continue; }
             const name = nameOf(i);
             const fresh = [];
@@ -100,7 +108,7 @@ async function getStreams(tmdbId, mediaType, season, episode) {
             for (const langId of ['1', '3', '2']) {
                 let found = 0;
                 for (const l of links.filter(x => x.langId === langId)) {
-                    if (found >= 2) break;
+                    if (found >= LINK_LIMIT) break;
                     const embed = await followRedirect(BASE + l.url, epUrl).catch(() => null);
                     if (!embed || /serienstream\.to|s\.to\//i.test(embed)) {
                         gated = true;
@@ -118,6 +126,7 @@ async function getStreams(tmdbId, mediaType, season, episode) {
                 }
                 if (found || gated) break;
             }
+            worked[i].push(...fresh);
             await saveLinks(keyOf(i), fresh);
             if (!fresh.length && gated) missing.push(i);
         }
@@ -126,6 +135,7 @@ async function getStreams(tmdbId, mediaType, season, episode) {
             const answered = await askHelper(keys, missing.map(i => pages[i].epUrl), 14000);
             for (const [j, i] of missing.entries()) if (answered[keys[j]]) await fromStore(i, answered[keys[j]]);
         }
+        await saveTmdbLinks('serienstream', tmdbId, season, episode, worked);
         if (result.length) return result;
     } catch (e) {
         console.error(`[Serienstream] ${e.message}`);
