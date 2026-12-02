@@ -177,18 +177,44 @@
       "datacenter": false
     },
     {
-      "provider": "en_vidrock",
-      "tmdb": 603,
+      "provider": "en_7movies",
+      "tmdb": 8844,
       "type": "movie",
-      "title": "The Matrix"
+      "title": "Jumanji"
     },
     {
-      "provider": "en_vidrock",
-      "tmdb": 1396,
+      "provider": "en_movy",
+      "tmdb": 8844,
+      "type": "movie",
+      "title": "Jumanji"
+    },
+    {
+      "provider": "en_movy",
+      "tmdb": 456,
       "type": "tv",
-      "season": 1,
-      "episode": 1,
-      "title": "Breaking Bad"
+      "season": 2,
+      "episode": 2,
+      "title": "The Simpsons"
+    },
+    {
+      "provider": "en_vidly",
+      "tmdb": 8844,
+      "type": "movie",
+      "title": "Jumanji"
+    },
+    {
+      "provider": "en_vidly",
+      "tmdb": 456,
+      "type": "tv",
+      "season": 2,
+      "episode": 2,
+      "title": "The Simpsons"
+    },
+    {
+      "provider": "en_bingr",
+      "tmdb": 49051,
+      "type": "movie",
+      "title": "The Hobbit: An Unexpected Journey"
     },
     {
       "provider": "en_4khdhub",

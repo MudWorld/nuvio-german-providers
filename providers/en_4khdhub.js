@@ -489,7 +489,8 @@ ${formatBytes(link.meta.bytes || 0)}`,
     const unwantedRipOrLang = /\b(cam|camrip|hdcam|hdts|telesync|telecine|tsrip|russian|rus)\b/i;
     return results.reduce((acc, val) => acc.concat(val), []).filter((stream) => {
       if (!stream || !stream.url) return false;
-      if (/^https?:\/\/pixel\.hubcloud\.mov\//i.test(stream.url)) return false;
+      if (/^https?:\/\/(pixel|gpdl)\.hubcloud\.mov\//i.test(stream.url)) return false;
+      if (/^https?:\/\/pixeldrain\.dev\/u\//i.test(stream.url)) return false;
       const metaText = `${stream.name || ""} ${stream.title || ""}`;
       if (unwantedRipOrLang.test(metaText)) return false;
       if (nonEnglishOnly.test(metaText) && !hasEnglishOrDual.test(metaText)) return false;

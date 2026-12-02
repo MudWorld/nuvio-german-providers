@@ -142,13 +142,20 @@ function getTmdbInfo(tmdbId, mediaType) {
     const url = `https://api.themoviedb.org/3/${endpoint}/${tmdbId}?api_key=${TMDB_API_KEY}&append_to_response=external_ids`;
     try {
       const data = yield fetchJson(url);
+      const genres = Array.isArray(data.genres) ? data.genres : [];
+      const isAnimation = genres.some((g) => g && (g.id === 16 || String(g.name || "").toLowerCase() === "animation"));
+      const origLang = String(data.original_language || "").toLowerCase();
+      const countries = Array.isArray(data.origin_country) ? data.origin_country.map((c) => String(c).toUpperCase()) : [];
+      const prodCountries = Array.isArray(data.production_countries) ? data.production_countries.map((c) => String((c && c.iso_3166_1) || "").toUpperCase()) : [];
+      const isJapanese = origLang === "ja" || countries.includes("JP") || prodCountries.includes("JP");
       return {
         title: data.name || data.title || data.original_name || data.original_title || "",
         year: ((data.first_air_date || data.release_date || "").match(/\d{4}/) || [null])[0],
-        imdbId: data.external_ids && data.external_ids.imdb_id
+        imdbId: data.external_ids && data.external_ids.imdb_id,
+        isAnime: isAnimation && isJapanese
       };
     } catch (_) {
-      return { title: "", year: null, imdbId: null };
+      return { title: "", year: null, imdbId: null, isAnime: false };
     }
   });
 }
@@ -251,6 +258,10 @@ function resolveByDate(releaseDateStr, showTitle, originalEpisode, episodeTitle,
         return null;
       const targetDate = new Date(releaseDateStr);
       for (const anime of candidates) {
+        const animeTitles = [anime.title && anime.title.english, anime.title && anime.title.romaji, anime.title && anime.title.native].filter(Boolean);
+        const titleMatched = animeTitles.some((t) => scoreCandidate(t, showTitle, null, null, null) >= 50);
+        if (!titleMatched)
+          continue;
         const s = anime.startDate;
         const startStr = s.year && s.month && s.day ? `${s.year}-${String(s.month).padStart(2, "0")}-${String(s.day).padStart(2, "0")}` : null;
         if (!startStr)
@@ -406,7 +417,11 @@ function searchReanimeAnime(query, year, targetAnilistId = null) {
       unique.push(candidate);
     }
     unique.sort((a, b) => b.score - a.score);
-    return unique.length > 0 ? unique[0] : null;
+    if (unique.length === 0)
+      return null;
+    if (unique[0].score < 100)
+      return null;
+    return unique[0];
   });
 }
 function getFlixEmbeds(slug, episodeNumber, language, anilistId) {
@@ -547,9 +562,15 @@ function getStreams(tmdbId, mediaType = "tv", season = null, episode = null) {
       if (typeof tmdbId === "string" && tmdbId.indexOf("anilist:") === 0) {
         alId = tmdbId.split(":")[1];
       } else {
+        const tmdbCheck = yield getTmdbInfo(tmdbId, mediaType);
+        if (!tmdbCheck.isAnime)
+          return [];
+        searchTitle = tmdbCheck.title;
+        searchYear = tmdbCheck.year;
         try {
           const syncInfo = yield getSyncInfo(tmdbId, mediaType, season, episodeNumber);
-          searchTitle = syncInfo.title;
+          if (syncInfo.title)
+            searchTitle = syncInfo.title;
           if (syncInfo.releaseDate) {
             searchYear = syncInfo.releaseDate.substring(0, 4);
           }
@@ -560,16 +581,6 @@ function getStreams(tmdbId, mediaType = "tv", season = null, episode = null) {
             searchTitle = syncResult.title;
           }
         } catch (_) {
-        }
-        if (!searchTitle || !searchYear) {
-          try {
-            const tmdb = yield getTmdbInfo(tmdbId, mediaType);
-            if (!searchTitle)
-              searchTitle = tmdb.title;
-            if (!searchYear)
-              searchYear = tmdb.year;
-          } catch (_) {
-          }
         }
       }
       const serversByLang = {};

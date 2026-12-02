@@ -1,0 +1,748 @@
+/**
+ * movy - Built from src/movy/
+ */
+var __getOwnPropNames = Object.getOwnPropertyNames;
+var __commonJS = (cb, mod) => function __require() {
+  return mod || (0, cb[__getOwnPropNames(cb)[0]])((mod = { exports: {} }).exports, mod), mod.exports;
+};
+var __async = (__this, __arguments, generator) => {
+  return new Promise((resolve, reject) => {
+    var fulfilled = (value) => {
+      try {
+        step(generator.next(value));
+      } catch (e) {
+        reject(e);
+      }
+    };
+    var rejected = (value) => {
+      try {
+        step(generator.throw(value));
+      } catch (e) {
+        reject(e);
+      }
+    };
+    var step = (x) => x.done ? resolve(x.value) : Promise.resolve(x.value).then(fulfilled, rejected);
+    step((generator = generator.apply(__this, __arguments)).next());
+  });
+};
+
+// src/movy/mvm1-byte-codecs.js
+var require_mvm1_byte_codecs = __commonJS({
+  "src/movy/mvm1-byte-codecs.js"(exports2, module2) {
+    var MAGIC = [109, 118, 109, 49];
+    var B64_LOOKUP = function() {
+      const t = new Int8Array(128).fill(-1);
+      const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+      for (let i = 0; i < chars.length; i++)
+        t[chars.charCodeAt(i)] = i;
+      t[45] = 62;
+      t[95] = 63;
+      return t;
+    }();
+    function mix(e) {
+      e = e >>> 0;
+      e ^= e >>> 16;
+      e = Math.imul(e, 2246822507) >>> 0;
+      e ^= e >>> 13;
+      e = Math.imul(e, 3266489909) >>> 0;
+      return (e ^ e >>> 16) >>> 0;
+    }
+    function rotl(e, a) {
+      e = e >>> 0;
+      a &= 31;
+      return a === 0 ? e : (e << a | e >>> 32 - a) >>> 0;
+    }
+    function b64decode(str) {
+      str = String(str || "");
+      const out = new Uint8Array(Math.floor(str.length * 3 / 4));
+      let o = 0;
+      let buf = 0;
+      let bits = 0;
+      for (let i = 0; i < str.length; i++) {
+        const c = str.charCodeAt(i);
+        const v = c < 128 ? B64_LOOKUP[c] : -1;
+        if (v < 0)
+          continue;
+        buf = buf << 6 | v;
+        bits += 6;
+        if (bits >= 8) {
+          bits -= 8;
+          out[o++] = buf >> bits & 255;
+          buf &= (1 << bits) - 1;
+        }
+      }
+      return out.subarray(0, o);
+    }
+    var UTF8_CHUNK = 8192;
+    function utf8decode(bytes) {
+      const parts = [];
+      const units = new Uint16Array(UTF8_CHUNK + 1);
+      let k = 0;
+      let i = 0;
+      while (i < bytes.length) {
+        const c = bytes[i++];
+        let cp;
+        if (c < 128) {
+          cp = c;
+        } else if (c < 224) {
+          cp = (c & 31) << 6 | bytes[i++] & 63;
+        } else if (c < 240) {
+          cp = (c & 15) << 12 | (bytes[i++] & 63) << 6 | bytes[i++] & 63;
+        } else {
+          cp = (c & 7) << 18 | (bytes[i++] & 63) << 12 | (bytes[i++] & 63) << 6 | bytes[i++] & 63;
+        }
+        if (cp > 65535) {
+          cp -= 65536;
+          units[k++] = 55296 + (cp >> 10);
+          units[k++] = 56320 + (cp & 1023);
+        } else {
+          units[k++] = cp;
+        }
+        if (k >= UTF8_CHUNK) {
+          parts.push(String.fromCharCode.apply(null, units.subarray(0, k)));
+          k = 0;
+        }
+      }
+      if (k)
+        parts.push(String.fromCharCode.apply(null, units.subarray(0, k)));
+      return parts.join("");
+    }
+    function initState(seed, mediaId) {
+      let fnv = 2166136261;
+      for (let t = 0; t < seed.length; t++) {
+        fnv = Math.imul(fnv ^ seed.charCodeAt(t), 16777619) >>> 0;
+      }
+      const S = new Uint32Array(61);
+      const used = new Uint8Array(61);
+      let n = mix((mix(fnv) ^ mix((Number(mediaId) >>> 0 ^ 2654435769) >>> 0)) >>> 0) >>> 0;
+      for (let e = 0; e < 8; e++) {
+        const a = n % 61;
+        n = rotl(n + 2654435769 >>> 0, 7 + (7 & e));
+        S[a] = (n ^ mix(n)) >>> 0;
+        used[a] = 1;
+        n = mix(n + a >>> 0);
+      }
+      return { S, used, acc: mix(2779096485 ^ n) >>> 0 };
+    }
+    function keystream(seed, mediaId, len) {
+      const st = initState(seed, mediaId);
+      const S = st.S;
+      const used = st.used;
+      let acc = st.acc;
+      const out = new Uint8Array(len);
+      let counter = 0;
+      for (let e = 0; e < len; ) {
+        const dd = acc % 61;
+        const negIn = used[dd] ? -1 : 0;
+        const r = S[dd] >>> 0;
+        const cc = Math.imul(2654435769, counter + 1) >>> 0;
+        const nn = (r ^ cc) >>> 0;
+        let b = ((acc ^ nn) >>> 0 | (acc & nn & negIn) >>> 0) >>> 0;
+        b = (rotl(b + acc >>> 0, 31 & dd) ^ rotl(acc, 31 & Math.imul(dd, 7))) >>> 0;
+        acc = mix(b + 2654435769 >>> 0);
+        S[dd] = acc >>> 0;
+        used[dd] = 1;
+        const word = acc >>> 0;
+        counter++;
+        out[e++] = 255 & word;
+        if (e < len)
+          out[e++] = word >>> 8 & 255;
+        if (e < len)
+          out[e++] = word >>> 16 & 255;
+        if (e < len)
+          out[e++] = word >>> 24 & 255;
+      }
+      return out;
+    }
+    function decryptSources2(payloadText, seed, mediaId) {
+      const cleanText = String(payloadText || "").replace(/^\s*"|"\s*$/g, "").trim();
+      const data = b64decode(cleanText);
+      const ks = keystream(seed, Number(mediaId), data.length);
+      for (let j = 0; j < data.length; j++)
+        data[j] ^= ks[j];
+      for (let j = 0; j < MAGIC.length; j++) {
+        if (data[j] !== MAGIC[j])
+          throw new Error("mvm1 magic mismatch");
+      }
+      return utf8decode(data.subarray(MAGIC.length));
+    }
+    module2.exports = { b64decode, utf8decode, keystream, decryptSources: decryptSources2 };
+  }
+});
+
+// src/shared/provider-utils.js
+var require_provider_utils = __commonJS({
+  "src/shared/provider-utils.js"(exports2, module2) {
+    var QUALITY_ORDER = {
+      "4K": 6,
+      "1440p": 5,
+      "1080p": 4,
+      "720p": 3,
+      "480p": 2,
+      "360p": 1,
+      Auto: 0,
+      Unknown: -1
+    };
+    var HEIGHT_STEPS = [
+      [360, 1],
+      [480, 2],
+      [720, 3],
+      [1080, 4],
+      [1440, 5],
+      [2160, 6]
+    ];
+    function qualityRank(quality) {
+      if (Object.prototype.hasOwnProperty.call(QUALITY_ORDER, quality))
+        return QUALITY_ORDER[quality];
+      const m = /^(\d{3,4})p$/.exec(String(quality));
+      if (m) {
+        const h = parseInt(m[1], 10);
+        for (let i = 1; i < HEIGHT_STEPS.length; i++) {
+          const [h0, r0] = HEIGHT_STEPS[i - 1];
+          const [h1, r1] = HEIGHT_STEPS[i];
+          if (h > h0 && h < h1)
+            return r0 + (h - h0) / (h1 - h0) * (r1 - r0);
+        }
+      }
+      return -2;
+    }
+    function sortByQuality2(streams) {
+      return streams.sort((a, b) => qualityRank(b.quality) - qualityRank(a.quality));
+    }
+    function withTimeout2(promise, ms, label) {
+      if (typeof setTimeout !== "function")
+        return promise;
+      let timer;
+      const timeoutPromise = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error((label || "Timeout") + " " + ms + "ms")), ms);
+      });
+      return Promise.race([promise, timeoutPromise]).then(
+        (value) => {
+          if (typeof clearTimeout === "function")
+            clearTimeout(timer);
+          return value;
+        },
+        (err) => {
+          if (typeof clearTimeout === "function")
+            clearTimeout(timer);
+          throw err;
+        }
+      );
+    }
+    function fetchWithTimeout(url, init, ms, label) {
+      if (typeof AbortController !== "function" || typeof setTimeout !== "function") {
+        return withTimeout2(fetch(url, init), ms, label);
+      }
+      const controller = new AbortController();
+      const opts = Object.assign({}, init || {}, { signal: controller.signal });
+      return withTimeout2(fetch(url, opts), ms, label).catch((err) => {
+        controller.abort();
+        throw err;
+      });
+    }
+    var TtlCache2 = class {
+      constructor(limit, defaultTtlMs) {
+        this.limit = limit;
+        this.defaultTtlMs = defaultTtlMs;
+        this.map = /* @__PURE__ */ new Map();
+      }
+      get(key) {
+        const entry = this.map.get(key);
+        if (!entry)
+          return void 0;
+        if (entry.expiresAt <= Date.now()) {
+          this.map.delete(key);
+          return void 0;
+        }
+        this.map.delete(key);
+        this.map.set(key, entry);
+        return entry.value;
+      }
+      has(key) {
+        return this.get(key) !== void 0;
+      }
+      set(key, value, ttlMs) {
+        if (this.map.has(key))
+          this.map.delete(key);
+        else if (this.map.size >= this.limit)
+          this.map.delete(this.map.keys().next().value);
+        this.map.set(key, { value, expiresAt: Date.now() + (ttlMs || this.defaultTtlMs) });
+      }
+      delete(key) {
+        this.map.delete(key);
+      }
+      get size() {
+        return this.map.size;
+      }
+    };
+    module2.exports = { QUALITY_ORDER, qualityRank, sortByQuality: sortByQuality2, withTimeout: withTimeout2, fetchWithTimeout, TtlCache: TtlCache2 };
+  }
+});
+
+// src/shared/hls-master-playlist-parser.js
+var require_hls_master_playlist_parser = __commonJS({
+  "src/shared/hls-master-playlist-parser.js"(exports2, module2) {
+    var STREAM_INF_RE = /#EXT-X-STREAM-INF:([^\r\n]*)\r?\n\s*([^\s#][^\r\n]*)/g;
+    var RESOLUTION_RE = /(?:^|,)RESOLUTION=(\d+)x(\d+)/;
+    var BANDWIDTH_RE = /(?:^|,)BANDWIDTH=(\d+)/;
+    function resolveAgainst(url, base) {
+      if (!url || url.startsWith("http"))
+        return url;
+      try {
+        return new URL(url, base).toString();
+      } catch (e) {
+        return url;
+      }
+    }
+    function parseMasterPlaylist2(text, playlistUrl) {
+      const variants = [];
+      STREAM_INF_RE.lastIndex = 0;
+      let match;
+      while ((match = STREAM_INF_RE.exec(text)) !== null) {
+        const res = RESOLUTION_RE.exec(match[1]);
+        const bw = BANDWIDTH_RE.exec(match[1]);
+        variants.push({
+          url: resolveAgainst(match[2].trim(), playlistUrl),
+          width: res ? parseInt(res[1], 10) : null,
+          height: res ? parseInt(res[2], 10) : null,
+          bandwidth: bw ? parseInt(bw[1], 10) : null
+        });
+      }
+      return variants;
+    }
+    module2.exports = { parseMasterPlaylist: parseMasterPlaylist2, resolveAgainst };
+  }
+});
+
+// src/movy/index.js
+var BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+var MEDIA_UA = "okhttp/4.12.0";
+var SITE = "https://www.movy.sx";
+var API = "https://api.wecollege.net";
+var SUBS_API = "https://subtitles.vidy.st/search";
+var API_HEADERS = {
+  "User-Agent": BROWSER_UA,
+  Origin: SITE,
+  Referer: SITE + "/"
+};
+var STREAM_HEADERS = {
+  "User-Agent": MEDIA_UA,
+  Referer: SITE + "/",
+  Origin: SITE
+};
+var ORIGINAL_AUDIO_SERVERS = [
+  "miami",
+  "boise",
+  "nashville",
+  "chicago",
+  "vegas",
+  "reno",
+  "oakland",
+  "seattle",
+  "phoenix",
+  "atlanta",
+  "portland",
+  "austin",
+  "dallas"
+];
+var PRIMARY_SERVERS = ORIGINAL_AUDIO_SERVERS.slice(0, 2);
+var FALLBACK_SERVERS = ORIGINAL_AUDIO_SERVERS.slice(2);
+var FALLBACK_CONCURRENCY = 3;
+var FOUND_GRACE_MS = 300;
+var MASTER_PEEK_MS = 1500;
+var LOOKUP_BUDGET_MS = 8e3;
+var REQUEST_TIMEOUT_MS = 3500;
+var MIN_BATCH_MS = 300;
+var DETAIL_WAIT_MS = 1500;
+var { decryptSources } = require_mvm1_byte_codecs();
+var { sortByQuality, withTimeout, fetchWithTimeout, TtlCache } = require_provider_utils();
+var { parseMasterPlaylist } = require_hls_master_playlist_parser();
+function timeout(promise, ms = 3500) {
+  return withTimeout(promise, ms, "Movy timeout");
+}
+function safeFetch(url, init, ms = 3500) {
+  return fetchWithTimeout(url, init, ms, "Movy fetch");
+}
+function buildQuery(params) {
+  const parts = [];
+  for (const k of Object.keys(params)) {
+    const v = params[k];
+    if (v !== void 0 && v !== null && v !== "") {
+      parts.push(encodeURIComponent(k) + "=" + encodeURIComponent(String(v)));
+    }
+  }
+  return parts.join("&");
+}
+var MAX_CACHE_SIZE = 100;
+var seedCache = new TtlCache(MAX_CACHE_SIZE, 3e4);
+var STREAM_TTL_MS = 10 * 60 * 1e3;
+var EMPTY_TTL_MS = 2 * 60 * 1e3;
+var UNCERTAIN_EMPTY_TTL_MS = 30 * 1e3;
+var streamCache = new TtlCache(MAX_CACHE_SIZE, STREAM_TTL_MS);
+function httpError(what, status) {
+  const err = new Error(what + " HTTP " + status);
+  err.status = status;
+  return err;
+}
+var seedInflight = /* @__PURE__ */ new Map();
+function getSeed(mediaId, timeoutMs) {
+  const hit = seedCache.get(mediaId);
+  if (hit)
+    return Promise.resolve(hit);
+  let pending = seedInflight.get(mediaId);
+  if (!pending) {
+    pending = (() => __async(this, null, function* () {
+      const res = yield safeFetch(
+        API + "/seed?mediaId=" + encodeURIComponent(mediaId),
+        { headers: API_HEADERS },
+        timeoutMs || REQUEST_TIMEOUT_MS
+      );
+      if (!res.ok)
+        throw httpError("seed", res.status);
+      const data = yield res.json();
+      seedCache.set(mediaId, data.seed, Math.max(1e3, (data.ttlMs || 3e4) - 5e3));
+      return data.seed;
+    }))().finally(() => seedInflight.delete(mediaId));
+    seedInflight.set(mediaId, pending);
+  }
+  return pending;
+}
+function reseed(mediaId, staleSeed, timeoutMs) {
+  if (seedCache.get(mediaId) === staleSeed)
+    seedCache.delete(mediaId);
+  return getSeed(mediaId, timeoutMs);
+}
+function fetchServerSources(server, params, mediaId, timeoutMs) {
+  return __async(this, null, function* () {
+    const attempt = (seed2) => __async(this, null, function* () {
+      const url = API + "/" + server + "/sources?" + buildQuery(Object.assign({}, params, { enc: "2", seed: seed2 }));
+      const res = yield safeFetch(url, { headers: API_HEADERS }, timeoutMs);
+      if (!res.ok)
+        throw httpError("sources", res.status);
+      return JSON.parse(decryptSources(yield res.text(), seed2, mediaId));
+    });
+    const seed = yield getSeed(mediaId, timeoutMs);
+    try {
+      return yield attempt(seed);
+    } catch (e) {
+      if (e && e.status === 401)
+        return attempt(yield reseed(mediaId, seed, timeoutMs));
+      throw e;
+    }
+  });
+}
+function siteParams(type, tmdbId, detail, season, episode) {
+  const isTv = type === "tv";
+  return {
+    title: detail.title,
+    mediaType: type,
+    year: detail.year,
+    totalSeasons: isTv ? detail.totalSeasons : 0,
+    episodeId: isTv ? episode : 1,
+    seasonId: isTv ? season : 1,
+    tmdbId: Number(tmdbId),
+    imdbId: detail.imdbId
+  };
+}
+function fetchDetailParams(tmdbId, mediaType) {
+  return __async(this, null, function* () {
+    try {
+      const res = yield safeFetch(
+        SITE + "/" + mediaType + "/" + tmdbId,
+        { headers: { "User-Agent": BROWSER_UA } },
+        1500
+      );
+      if (!res.ok)
+        return {};
+      const html = yield res.text();
+      const m = html.match(new RegExp("__NEXT_DATA__[^>]*>(.*?)<\\/script>", "s"));
+      if (!m)
+        return {};
+      const details = JSON.parse(m[1]).props.pageProps.details || {};
+      return {
+        title: details.title ? encodeURIComponent(details.title) : void 0,
+        year: details.year,
+        imdbId: details.imdbId,
+        totalSeasons: Array.isArray(details.seasons) ? details.seasons.length : void 0
+      };
+    } catch (e) {
+      return {};
+    }
+  });
+}
+function fetchSubtitles(tmdbId, mediaType, season, episode) {
+  return __async(this, null, function* () {
+    try {
+      let url = SUBS_API + "?id=" + encodeURIComponent(tmdbId);
+      if (mediaType === "tv") {
+        url += "&season=" + (season || 1) + "&episode=" + (episode || 1);
+      }
+      const res = yield safeFetch(
+        url,
+        { headers: { "User-Agent": BROWSER_UA } },
+        2500
+      );
+      if (!res.ok)
+        return [];
+      const list = yield res.json();
+      if (!Array.isArray(list))
+        return [];
+      const seen = /* @__PURE__ */ new Set();
+      const out = [];
+      for (const item of list) {
+        if (!item || !item.url)
+          continue;
+        const lang = item.language || "und";
+        if (seen.has(lang))
+          continue;
+        seen.add(lang);
+        out.push({
+          url: item.url,
+          language: lang,
+          name: item.display || lang,
+          headers: STREAM_HEADERS
+        });
+        if (out.length >= 20)
+          break;
+      }
+      out.sort((a, b) => a.language === "en" ? -1 : b.language === "en" ? 1 : 0);
+      return out;
+    } catch (e) {
+      return [];
+    }
+  });
+}
+function qualityLabel(raw) {
+  const s = String(raw || "");
+  const m = s.match(/(\d{3,4})/);
+  if (m) {
+    const n = parseInt(m[1], 10);
+    if (n >= 2160)
+      return "4K";
+    return n + "p";
+  }
+  if (/4k|uhd/i.test(s))
+    return "4K";
+  return "Unknown";
+}
+function serverTitle(server) {
+  return server.charAt(0).toUpperCase() + server.slice(1);
+}
+function walkFallback(servers, ask, o) {
+  return new Promise((resolve) => {
+    let next = 0;
+    let active = 0;
+    let done = false;
+    let grace = null;
+    const finish = () => {
+      if (done)
+        return;
+      done = true;
+      if (grace)
+        clearTimeout(grace);
+      resolve();
+    };
+    const stopLaunching = () => o.hasStreams() || o.state.rateLimited;
+    const launch = () => {
+      while (!done && !stopLaunching() && active < FALLBACK_CONCURRENCY && next < servers.length) {
+        const remaining = o.left();
+        if (remaining < MIN_BATCH_MS) {
+          o.state.sawTimeout = true;
+          break;
+        }
+        const srv = servers[next++];
+        active++;
+        ask(srv, Math.min(o.requestTimeoutMs, remaining)).then(
+          (data) => {
+            if (done || !data)
+              return;
+            const had = o.hasStreams();
+            o.collect(data, srv);
+            if (!had && o.hasStreams())
+              grace = setTimeout(finish, FOUND_GRACE_MS);
+          },
+          (err) => {
+            if (!done)
+              o.noteFailure(err);
+          }
+        ).then(() => {
+          active--;
+          if (done)
+            return;
+          if (o.state.rateLimited)
+            return finish();
+          if (!o.hasStreams())
+            launch();
+          if (active === 0)
+            finish();
+        });
+      }
+      if (active === 0)
+        finish();
+    };
+    launch();
+  });
+}
+function labelAutoRow(row, timeoutMs) {
+  return __async(this, null, function* () {
+    try {
+      const res = yield safeFetch(row.url, { headers: STREAM_HEADERS }, timeoutMs);
+      if (!res.ok)
+        return;
+      const variants = parseMasterPlaylist(yield res.text(), row.url).filter((v) => v.height);
+      if (!variants.length)
+        return;
+      const top = qualityLabel(String(Math.max.apply(null, variants.map((v) => v.height))));
+      const prefix = row.title.replace(/ - Auto( \(.*\))? HLS$/, "");
+      if (variants.length === 1) {
+        row.quality = top;
+        row.name = row.name.replace(/ - Auto$/, " - " + top);
+        row.title = prefix + " - " + top + " HLS";
+      } else {
+        row.title = prefix + " - Auto (up to " + top + ") HLS";
+      }
+    } catch (_) {
+    }
+  });
+}
+function getStreams(tmdbId, mediaType, season, episode, opts) {
+  return __async(this, null, function* () {
+    try {
+      let collectSources2 = function(data, server) {
+        if (!data)
+          return;
+        if (Array.isArray(data.subtitles) && data.subtitles.length && !payloadSubs.length) {
+          payloadSubs = data.subtitles.filter((sub) => sub && (sub.url || sub.file)).map((sub) => ({
+            url: sub.url || sub.file,
+            language: sub.language || sub.lang || "und",
+            name: sub.display || sub.label || sub.language || "Subtitle",
+            headers: STREAM_HEADERS
+          }));
+        }
+        if (data.playlist && !/\.mpd(\?|$)/i.test(data.playlist) && !seenUrls.has(data.playlist)) {
+          seenUrls.add(data.playlist);
+          streams.push({
+            name: "Movy · English (" + serverTitle(server) + ") - Auto",
+            title: (type === "tv" ? "S" + String(s).padStart(2, "0") + "E" + String(ep).padStart(2, "0") : "Movie") + " - Auto (up to 4K) HLS",
+            url: data.playlist,
+            quality: "Auto",
+            language: "en",
+            headers: STREAM_HEADERS,
+            behaviorHints: {
+              notWebReady: true,
+              proxyHeaders: {
+                request: STREAM_HEADERS
+              }
+            },
+            subtitles: []
+          });
+        }
+        const sources = Array.isArray(data.sources) ? data.sources : [];
+        for (const src of sources) {
+          if (!src || !src.url || /\.mpd(\?|$)/i.test(src.url) || seenUrls.has(src.url))
+            continue;
+          const isAuto = /^\s*auto\s*$/i.test(String(src.quality || ""));
+          const isLangLabel = !isAuto && !/\d/.test(String(src.quality || ""));
+          const q = isAuto ? "Auto" : isLangLabel ? "Unknown" : qualityLabel(src.quality);
+          seenUrls.add(src.url);
+          streams.push({
+            name: "Movy · English (" + serverTitle(server) + ") - " + q,
+            title: (type === "tv" ? "S" + String(s).padStart(2, "0") + "E" + String(ep).padStart(2, "0") : "Movie") + " - " + q + (isLangLabel ? " (" + String(src.quality) + ")" : "") + " HLS",
+            url: src.url,
+            quality: q,
+            language: "en",
+            headers: STREAM_HEADERS,
+            behaviorHints: {
+              notWebReady: true,
+              proxyHeaders: {
+                request: STREAM_HEADERS
+              }
+            },
+            subtitles: []
+          });
+          if (isAuto)
+            autoRows.push(streams[streams.length - 1]);
+        }
+      };
+      var collectSources = collectSources2;
+      if (!tmdbId)
+        return [];
+      const cleanId = String(tmdbId).trim();
+      if (!cleanId)
+        return [];
+      const budgetMs = opts && opts.budgetMs || LOOKUP_BUDGET_MS;
+      const requestTimeoutMs = opts && opts.requestTimeoutMs || REQUEST_TIMEOUT_MS;
+      const startedAt = Date.now();
+      const left = () => budgetMs - (Date.now() - startedAt);
+      const type = mediaType === "tv" ? "tv" : "movie";
+      const s = type === "tv" ? Math.max(1, parseInt(season, 10) || 1) : null;
+      const ep = type === "tv" ? Math.max(1, parseInt(episode, 10) || 1) : null;
+      const cacheKey = type + ":" + cleanId + ":" + s + ":" + ep;
+      const cached = streamCache.get(cacheKey);
+      if (cached)
+        return cached;
+      const [seedRes, detailRes] = yield Promise.allSettled([
+        getSeed(cleanId, Math.min(requestTimeoutMs, left())),
+        fetchDetailParams(cleanId, type)
+      ]);
+      if (seedRes.status !== "fulfilled") {
+        streamCache.set(cacheKey, [], UNCERTAIN_EMPTY_TTL_MS);
+        return [];
+      }
+      const detail = (detailRes.status === "fulfilled" && detailRes.value) || {};
+      const params = siteParams(type, cleanId, detail, s, ep);
+      const streams = [];
+      const seenUrls = /* @__PURE__ */ new Set();
+      const autoRows = [];
+      let payloadSubs = [];
+      const state = { sawTimeout: false, rateLimited: false };
+      const noteFailure = (err) => {
+        if (err && err.status === 429)
+          state.rateLimited = true;
+        if (/timeout/i.test(String(err && err.message || "")))
+          state.sawTimeout = true;
+      };
+      const primaryResults = yield Promise.allSettled(
+        PRIMARY_SERVERS.map((srv) => fetchServerSources(srv, params, cleanId, Math.min(requestTimeoutMs, left())))
+      );
+      primaryResults.forEach((res, i) => {
+        if (res.status === "fulfilled" && res.value)
+          collectSources2(res.value, PRIMARY_SERVERS[i]);
+        else
+          noteFailure(res.reason);
+      });
+      if (!streams.length && !state.rateLimited) {
+        yield walkFallback(FALLBACK_SERVERS, (srv, ms) => fetchServerSources(srv, params, cleanId, ms), {
+          left,
+          requestTimeoutMs,
+          collect: collectSources2,
+          hasStreams: () => streams.length > 0,
+          noteFailure,
+          state
+        });
+      }
+      const sawTimeout = state.sawTimeout;
+      const rateLimited = state.rateLimited;
+      if (autoRows.length && left() > 200) {
+        yield Promise.all(autoRows.map((row) => labelAutoRow(row, Math.min(MASTER_PEEK_MS, left()))));
+      }
+      if (!streams.length) {
+        streamCache.set(cacheKey, [], sawTimeout || rateLimited ? UNCERTAIN_EMPTY_TTL_MS : EMPTY_TTL_MS);
+        return [];
+      }
+      let subs = payloadSubs;
+      if (!subs.length && left() > 500) {
+        subs = yield fetchSubtitles(cleanId, type, s, ep).catch(() => []);
+      }
+      for (const st of streams)
+        st.subtitles = subs || [];
+      sortByQuality(streams);
+      streamCache.set(cacheKey, streams);
+      return streams;
+    } catch (e) {
+      console.error("[Movy] " + (e && e.message ? e.message : e));
+      return [];
+    }
+  });
+}
+module.exports = { getStreams, fetchSubtitles };
