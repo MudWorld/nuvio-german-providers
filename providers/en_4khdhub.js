@@ -484,7 +484,17 @@ ${formatBytes(link.meta.bytes || 0)}`,
       }
     }));
     const results = yield Promise.all(streamPromises);
-    return results.reduce((acc, val) => acc.concat(val), []);
+    const nonEnglishOnly = /\b(hindi|tamil|telugu|malayalam|kannada|punjabi|bengali|marathi)\b/i;
+    const hasEnglishOrDual = /\b(english|eng|dual(?:\s*audio)?)\b/i;
+    const unwantedRipOrLang = /\b(cam|camrip|hdcam|hdts|telesync|telecine|tsrip|russian|rus)\b/i;
+    return results.reduce((acc, val) => acc.concat(val), []).filter((stream) => {
+      if (!stream || !stream.url) return false;
+      if (/^https?:\/\/pixel\.hubcloud\.mov\//i.test(stream.url)) return false;
+      const metaText = `${stream.name || ""} ${stream.title || ""}`;
+      if (unwantedRipOrLang.test(metaText)) return false;
+      if (nonEnglishOnly.test(metaText) && !hasEnglishOrDual.test(metaText)) return false;
+      return true;
+    });
   });
 }
 module.exports = { getStreams };
