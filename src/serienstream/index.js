@@ -86,7 +86,7 @@ async function getStreams(tmdbId, mediaType, season, episode) {
             const sorted = links.slice().sort((x, y) => (/^deutsch$/i.test(x.lang) ? 0 : 10) + HOSTER_RANK(x.provider)
                 - ((/^deutsch$/i.test(y.lang) ? 0 : 10) + HOSTER_RANK(y.provider)));
             for (const l of sorted) {
-                if (found >= 2) break;
+                if (found >= LINK_LIMIT) break;
                 const streams = await resolveEmbed(l.embed, pages[i].epUrl);
                 if (!streams.length) { await dropLink(keyOf(i), l.embed); continue; }
                 found++;
