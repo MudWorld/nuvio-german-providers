@@ -38,7 +38,12 @@ const rank = l => (/^deutsch$/i.test(l.lang || '') ? 0 : /dt\.|deutsch/i.test(l.
     + (RANK.indexOf(String(l.provider || '').toLowerCase()) + 1 || RANK.length + 1);
 
 // streams for this episode straight from the store, [] when it is not there (or every stored link is dead)
+// Switched off in 1.0.15: with an instant answer the apps started playing while other plugins still had requests
+// running, and the app crashed (reported 02.12.2026 with 1.0.14). The keys are still written for later.
+const FAST_PATH = false;
+
 export async function fromTmdbStore(site, label, tmdbId, season, episode, resolveEmbed, referer) {
+    if (!FAST_PATH) return [];
     const parts = await Promise.all([1, 2, 3].map(p => storedLinks(tmdbKey(site, tmdbId, season, episode, p))));
     const count = parts.findIndex(p => !p.length);
     const used = count < 0 ? parts : parts.slice(0, count);
