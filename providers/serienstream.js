@@ -349,6 +349,11 @@ function gcmDecrypt(key, ivText, payloadText) {
   const iv = b64url(ivText);
   const data = b64url(payloadText);
   if (iv.sigBytes !== 12 || data.sigBytes <= 16) return null;
+  if (CryptoJS.mode && CryptoJS.mode.GCM) {
+    const plain2 = aesDecrypt(data, key, { iv, mode: CryptoJS.mode.GCM, padding: CryptoJS.pad.NoPadding });
+    return JSON.parse(plain2.toString(CryptoJS.enc.Utf8));
+  }
+  if (!CryptoJS.mode || !CryptoJS.mode.CTR) return null;
   const ciphertext = CryptoJS.lib.WordArray.create(data.words.slice(0), data.sigBytes - 16);
   ciphertext.clamp();
   const counter = CryptoJS.lib.WordArray.create(iv.words.slice(0, 3).concat([2]), 16);
@@ -592,9 +597,12 @@ var FAST_PATH = false;
 function fromTmdbStore(site, label, tmdbId, season, episode, resolveEmbed2, referer) {
   return __async(this, null, function* () {
     if (!FAST_PATH) return [];
-    const parts = yield Promise.all([1, 2, 3].map((p) => storedLinks(tmdbKey(site, tmdbId, season, episode, p))));
-    const count = parts.findIndex((p) => !p.length);
-    const used = count < 0 ? parts : parts.slice(0, count);
+    const used = [];
+    for (const p of [1, 2, 3]) {
+      const links = yield storedLinks(tmdbKey(site, tmdbId, season, episode, p));
+      if (!links.length) break;
+      used.push(links);
+    }
     if (!used.length) return [];
     const out = [];
     for (const [i, links] of used.entries()) {
@@ -618,13 +626,17 @@ function fromTmdbStore(site, label, tmdbId, season, episode, resolveEmbed2, refe
 function saveTmdbLinks(site, tmdbId, season, episode, partLinks) {
   return __async(this, null, function* () {
     if (!partLinks.length || partLinks.some((l) => !l.length)) return;
-    yield Promise.all(partLinks.map((links, i) => saveLinks(tmdbKey(site, tmdbId, season, episode, i + 1), links)));
+    for (const [i, links] of partLinks.entries()) {
+      yield saveLinks(tmdbKey(site, tmdbId, season, episode, i + 1), links);
+    }
   });
 }
 function askHelper(keys, pages, maxMs = 2e4) {
   return __async(this, null, function* () {
     try {
-      yield Promise.all(keys.map((k, i) => postJson(`${STORE}/wanted`, { k, page: pages[i] })));
+      for (const [i, k] of keys.entries()) {
+        yield postJson(`${STORE}/wanted`, { k, page: pages[i] });
+      }
     } catch (e) {
       return {};
     }

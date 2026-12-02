@@ -388,6 +388,11 @@ function gcmDecrypt(key, ivText, payloadText) {
   const iv = b64url(ivText);
   const data = b64url(payloadText);
   if (iv.sigBytes !== 12 || data.sigBytes <= 16) return null;
+  if (CryptoJS.mode && CryptoJS.mode.GCM) {
+    const plain2 = aesDecrypt(data, key, { iv, mode: CryptoJS.mode.GCM, padding: CryptoJS.pad.NoPadding });
+    return JSON.parse(plain2.toString(CryptoJS.enc.Utf8));
+  }
+  if (!CryptoJS.mode || !CryptoJS.mode.CTR) return null;
   const ciphertext = CryptoJS.lib.WordArray.create(data.words.slice(0), data.sigBytes - 16);
   ciphertext.clamp();
   const counter = CryptoJS.lib.WordArray.create(iv.words.slice(0, 3).concat([2]), 16);

@@ -145,11 +145,16 @@ export async function mixdrop(url) {
 
 const b64url = s => CryptoJS.enc.Base64.parse(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4));
 
-// AES-GCM without tag check: GCM's keystream is AES-CTR starting at IV || 00000002 (CryptoJS CTR counts the last word)
+// AES-GCM without tag check in Node (CTR fallback), and native CryptoJS.mode.GCM in the Nuvio apps
 function gcmDecrypt(key, ivText, payloadText) {
     const iv = b64url(ivText);
     const data = b64url(payloadText);
     if (iv.sigBytes !== 12 || data.sigBytes <= 16) return null;
+    if (CryptoJS.mode && CryptoJS.mode.GCM) {
+        const plain = aesDecrypt(data, key, { iv, mode: CryptoJS.mode.GCM, padding: CryptoJS.pad.NoPadding });
+        return JSON.parse(plain.toString(CryptoJS.enc.Utf8));
+    }
+    if (!CryptoJS.mode || !CryptoJS.mode.CTR) return null;
     const ciphertext = CryptoJS.lib.WordArray.create(data.words.slice(0), data.sigBytes - 16);
     ciphertext.clamp();
     const counter = CryptoJS.lib.WordArray.create(iv.words.slice(0, 3).concat([2]), 16);
