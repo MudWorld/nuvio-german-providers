@@ -217,6 +217,14 @@
       "season": 1,
       "episode": 1,
       "title": "One Piece"
+    },
+    {
+      "provider": "en_reanime",
+      "tmdb": 37854,
+      "type": "tv",
+      "season": 1,
+      "episode": 1,
+      "title": "One Piece"
     }
   ]
 }
