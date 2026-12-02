@@ -311,6 +311,18 @@ function supervideo(url) {
     return jwplayer(unpack(html) || "", url).map((s) => Object.assign(s, { headers: { Referer: origin(url) + "/" } }));
   });
 }
+function isValidHlsPlaylist(url, headers) {
+  return __async(this, null, function* () {
+    try {
+      const res = yield send(url, { headers: Object.assign({ "User-Agent": UA }, headers) });
+      if (!res.ok) return false;
+      const text = yield res.text();
+      return text.trimStart().startsWith("#EXTM3U");
+    } catch (e) {
+      return false;
+    }
+  });
+}
 function vidhidepro(url, referer) {
   return __async(this, null, function* () {
     const embed = url.replace(/\/(d|download|file|f)\//, "/v/");
@@ -322,7 +334,11 @@ function vidhidepro(url, referer) {
       try {
         const map = JSON.parse(links);
         const urls = ["hls4", "hls3", "hls2"].map((k) => map[k]).filter((u) => typeof u === "string" && u).map((u) => u.startsWith("/") ? origin(embed) + u : u);
-        if (urls.length) return urls.map((u) => ({ url: u, quality: "auto", headers }));
+        for (const u of urls) {
+          if (yield isValidHlsPlaylist(u, headers)) {
+            return [{ url: u, quality: "auto", headers }];
+          }
+        }
       } catch (e) {
       }
     }
@@ -676,6 +692,29 @@ function score(title, year, meta) {
 }
 
 // src/serienstream/common.js
+var SERIENSTREAM_BASES = ["https://serienstream.to", "https://serienstream.cx", "https://s.to"];
+function getSiteText(bases, state, pathOrFn, optsForBase) {
+  return __async(this, null, function* () {
+    const ordered = [state.base].concat(bases.filter((b) => b !== state.base));
+    let lastErr;
+    for (const base of ordered) {
+      const path = typeof pathOrFn === "function" ? pathOrFn(base) : pathOrFn;
+      const opts = typeof optsForBase === "function" ? optsForBase(base) : optsForBase;
+      try {
+        const res = yield request(base + path, opts);
+        const html = yield res.text();
+        if (!html || /cf-turnstile|Just a moment|challenge-platform/i.test(html.slice(0, 4096))) {
+          throw new Error(`blocked/empty ${base}${path}`);
+        }
+        state.base = base;
+        return html;
+      } catch (e) {
+        lastErr = e;
+      }
+    }
+    throw lastErr || new Error("all site domains failed");
+  });
+}
 function followRedirect(url, referer) {
   return __async(this, null, function* () {
     const res = yield send(url, { headers: { "User-Agent": UA, Referer: referer } });
@@ -787,7 +826,7 @@ function bySlug(base, prefix, meta) {
 }
 
 // src/serienstream/index.js
-var BASE = "https://serienstream.to";
+var CANONICAL_BASE = "https://serienstream.to";
 var ANIWORLD = "https://aniworld.to";
 var HOSTER_ORDER = ["voe", "filemoon", "vidmoly", "vidoza", "streamtape"];
 var HOSTER_RANK = (name) => {
@@ -798,20 +837,36 @@ function getStreams(tmdbId, mediaType, season, episode) {
   return __async(this, null, function* () {
     if (mediaType !== "tv" || season == null || episode == null) return [];
     const prefetch = LINK_LIMIT > 2;
+    const site = { base: SERIENSTREAM_BASES[0] };
     try {
       if (!prefetch) {
-        const fast = yield fromTmdbStore("serienstream", "Serienstream", tmdbId, season, episode, resolveEmbed, BASE + "/");
+        const fast = yield fromTmdbStore("serienstream", "Serienstream", tmdbId, season, episode, resolveEmbed, CANONICAL_BASE + "/");
         if (fast.length) return fast;
       }
       const meta = yield getMeta(tmdbId, mediaType);
       let series = null;
       for (const q of meta.titles) {
-        const $ = load(yield getText(`${BASE}/suche?term=${encodeURIComponent(q)}&tab=shows`, { headers: { Referer: `${BASE}/suche` } }));
+        const html = yield getSiteText(
+          SERIENSTREAM_BASES,
+          site,
+          `/suche?term=${encodeURIComponent(q)}&tab=shows`,
+          (base2) => ({ headers: { Referer: `${base2}/suche` } })
+        );
+        const $ = load(html);
         const items = all($, "a.show-cover").map((a) => ({ link: a.attr("href"), title: $("img", a).attr("alt") }));
-        if (series = yield pickSeries(items, meta, BASE)) break;
+        if (series = yield pickSeries(items, meta, site.base)) break;
       }
-      series = series || (yield bySlug(BASE, "/serie/", meta));
+      if (!series) {
+        for (const base2 of [site.base].concat(SERIENSTREAM_BASES.filter((b) => b !== site.base))) {
+          series = yield bySlug(base2, "/serie/", meta);
+          if (series) {
+            site.base = base2;
+            break;
+          }
+        }
+      }
       if (!series) return [];
+      const base = site.base;
       let aniworldBlocked = false;
       yield getText(`${ANIWORLD}/anime/${series.link.split("/").pop()}`).catch((e) => {
         aniworldBlocked = !/HTTP 404/.test(e.message);
@@ -821,7 +876,8 @@ function getStreams(tmdbId, mediaType, season, episode) {
         return [];
       }
       const episodePage = (path) => __async(null, null, function* () {
-        const epUrl = BASE + path;
+        const epUrl = base + path;
+        const canonicalUrl = CANONICAL_BASE + path;
         const $ = load(yield getText(epUrl).catch(() => ""));
         const links = all($, ".link-wrapper button").filter((b) => b.attr("data-provider-name") !== "Provider").map((b) => ({
           url: b.attr("data-play-url"),
@@ -829,12 +885,12 @@ function getStreams(tmdbId, mediaType, season, episode) {
           langId: b.attr("data-language-id"),
           provider: b.attr("data-provider-name") || ""
         })).filter((l) => l.url && !/dood/i.test(l.provider)).sort((x, y) => HOSTER_RANK(x.provider) - HOSTER_RANK(y.provider));
-        return { epUrl, links };
+        return { epUrl, canonicalUrl, path, links };
       });
       let parts = null;
       const aw = yield originalNumberRows(ANIWORLD, `/anime/${series.link.split("/").pop()}`, season, episode).catch(() => null);
       if (aw && aw.every((r) => r.de != null)) {
-        const found = yield Promise.all(aw.map((r) => germanNumberPath(BASE, series.link, r.de).catch(() => null)));
+        const found = yield Promise.all(aw.map((r) => germanNumberPath(base, series.link, r.de).catch(() => null)));
         if (found.every(Boolean)) parts = found;
       }
       let pages;
@@ -842,7 +898,7 @@ function getStreams(tmdbId, mediaType, season, episode) {
       else {
         let page = yield episodePage(`${series.link}/staffel-${season}/episode-${episode}`);
         if (!page.links.length) {
-          const split = yield splitSeasonPath(BASE, series.link, season, episode);
+          const split = yield splitSeasonPath(base, series.link, season, episode);
           if (split) page = yield episodePage(split);
         }
         pages = [page];
@@ -851,7 +907,7 @@ function getStreams(tmdbId, mediaType, season, episode) {
       let gated = false;
       const missing = [];
       const nameOf = (i) => pages.length > 1 ? `Serienstream \xB7 Teil ${i + 1}/${pages.length}` : "Serienstream";
-      const keyOf = (i) => "serienstream:" + pages[i].epUrl.slice(BASE.length);
+      const keyOf = (i) => "serienstream:" + pages[i].path;
       const worked = pages.map(() => []);
       const fromStore = (i, links) => __async(null, null, function* () {
         let found = 0;
@@ -887,8 +943,8 @@ function getStreams(tmdbId, mediaType, season, episode) {
           let found = 0;
           for (const l of links.filter((x) => x.langId === langId)) {
             if (found >= LINK_LIMIT) break;
-            const embed = yield followRedirect(BASE + l.url, epUrl).catch(() => null);
-            if (!embed || /serienstream\.to|s\.to\//i.test(embed)) {
+            const embed = yield followRedirect(base + l.url, epUrl).catch(() => null);
+            if (!embed || /serienstream\.(?:to|cx)|s\.to\//i.test(embed)) {
               gated = true;
               console.error("[Serienstream] hoster links need a captcha right now, asking the captcha helper");
               break;
@@ -914,7 +970,7 @@ function getStreams(tmdbId, mediaType, season, episode) {
       }
       if (missing.length) {
         const keys = missing.map(keyOf);
-        const answered = yield askHelper(keys, missing.map((i) => pages[i].epUrl), 14e3);
+        const answered = yield askHelper(keys, missing.map((i) => pages[i].canonicalUrl), 14e3);
         for (const [j, i] of missing.entries()) if (answered[keys[j]]) yield fromStore(i, answered[keys[j]]);
       }
       yield saveTmdbLinks("serienstream", tmdbId, season, episode, worked);

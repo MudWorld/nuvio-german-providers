@@ -10,19 +10,29 @@ async function moviePage(url) {
     const res = await request(url);
     const cookies = {};
     String(res.headers.get('set-cookie') || '').replace(/(?:^|[,;]\s*)(XSRF-TOKEN|filmo-session)=([^;,\s]+)/g, (m, k, v) => { cookies[k] = v; });
-    const $ = load(await res.text());
+    const html = await res.text();
+    const $ = load(html);
+    const csrf = $('meta[name="csrf-token"]').attr('content') || '';
     const year = all($, 'div.details-group dl').map(dl => dl.find('dt').text().trim() === 'Erscheinungsdatum' ? dl.find('dd').text().trim().slice(0, 4) : '').find(Boolean);
-    return { url, $, cookies, year };
+    return { url, $, cookies, csrf, year };
 }
 
 // chip payload -> slug (POST /n) -> /n/<slug> either 302s to the hoster or shows a "leaving Filmo" page with the link
-async function embedUrl(payload, cookies) {
+async function embedUrl(payload, cookies, csrf, refererUrl) {
     const cookie = Object.keys(cookies).map(k => `${k}=${cookies[k]}`).join('; ');
-    const headers = { 'User-Agent': UA, Cookie: cookie };
+    const headers = { 'User-Agent': UA };
+    if (cookie) headers.Cookie = cookie;
+    const postHeaders = Object.assign({
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+        Referer: refererUrl || BASE + '/',
+    }, headers);
+    if (csrf) postHeaders['X-CSRF-TOKEN'] = csrf;
+    if (cookies['XSRF-TOKEN']) postHeaders['X-XSRF-TOKEN'] = decodeURIComponent(cookies['XSRF-TOKEN']);
     const slug = JSON.parse(await getText(`${BASE}/n`, {
         method: 'POST',
         body: JSON.stringify({ p: payload }),
-        headers: Object.assign({ 'Content-Type': 'application/json', 'X-XSRF-TOKEN': decodeURIComponent(cookies['XSRF-TOKEN'] || '') }, headers),
+        headers: postHeaders,
     })).x;
     // follow instead of reading the 30x itself, see serienstream/common.js
     const url = `${BASE}/n/${slug}`;
@@ -57,7 +67,7 @@ async function getStreams(tmdbId, mediaType) {
         const out = await Promise.all(chips.map(async chip => {
             const label = chip.text().replace(/\s+/g, ' ').trim();
             try {
-                const embed = await embedUrl(chip.attr('data-p'), hit.cookies);
+                const embed = await embedUrl(chip.attr('data-p'), hit.cookies, hit.csrf, hit.url);
                 return (await resolveEmbed(embed, BASE + '/')).map(s => {
                     const q = s.quality !== 'auto' ? s.quality : ((label.match(/\d{3,4}p/) || [])[0] || 'auto');
                     return { name: 'Filmo', title: `${s.host} · ${label}`, url: s.url, quality: q, headers: s.headers };

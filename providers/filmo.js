@@ -343,6 +343,18 @@ function supervideo(url) {
     return jwplayer(unpack(html) || "", url).map((s) => Object.assign(s, { headers: { Referer: origin(url) + "/" } }));
   });
 }
+function isValidHlsPlaylist(url, headers) {
+  return __async(this, null, function* () {
+    try {
+      const res = yield send(url, { headers: Object.assign({ "User-Agent": UA }, headers) });
+      if (!res.ok) return false;
+      const text = yield res.text();
+      return text.trimStart().startsWith("#EXTM3U");
+    } catch (e) {
+      return false;
+    }
+  });
+}
 function vidhidepro(url, referer) {
   return __async(this, null, function* () {
     const embed = url.replace(/\/(d|download|file|f)\//, "/v/");
@@ -354,7 +366,11 @@ function vidhidepro(url, referer) {
       try {
         const map = JSON.parse(links);
         const urls = ["hls4", "hls3", "hls2"].map((k) => map[k]).filter((u) => typeof u === "string" && u).map((u) => u.startsWith("/") ? origin(embed) + u : u);
-        if (urls.length) return urls.map((u) => ({ url: u, quality: "auto", headers }));
+        for (const u of urls) {
+          if (yield isValidHlsPlaylist(u, headers)) {
+            return [{ url: u, quality: "auto", headers }];
+          }
+        }
       } catch (e) {
       }
     }
@@ -600,19 +616,29 @@ function moviePage(url) {
     String(res.headers.get("set-cookie") || "").replace(/(?:^|[,;]\s*)(XSRF-TOKEN|filmo-session)=([^;,\s]+)/g, (m, k, v) => {
       cookies[k] = v;
     });
-    const $ = load(yield res.text());
+    const html = yield res.text();
+    const $ = load(html);
+    const csrf = $('meta[name="csrf-token"]').attr("content") || "";
     const year = all($, "div.details-group dl").map((dl) => dl.find("dt").text().trim() === "Erscheinungsdatum" ? dl.find("dd").text().trim().slice(0, 4) : "").find(Boolean);
-    return { url, $, cookies, year };
+    return { url, $, cookies, csrf, year };
   });
 }
-function embedUrl(payload, cookies) {
+function embedUrl(payload, cookies, csrf, refererUrl) {
   return __async(this, null, function* () {
     const cookie = Object.keys(cookies).map((k) => `${k}=${cookies[k]}`).join("; ");
-    const headers = { "User-Agent": UA, Cookie: cookie };
+    const headers = { "User-Agent": UA };
+    if (cookie) headers.Cookie = cookie;
+    const postHeaders = Object.assign({
+      "Content-Type": "application/json",
+      "X-Requested-With": "XMLHttpRequest",
+      Referer: refererUrl || BASE + "/"
+    }, headers);
+    if (csrf) postHeaders["X-CSRF-TOKEN"] = csrf;
+    if (cookies["XSRF-TOKEN"]) postHeaders["X-XSRF-TOKEN"] = decodeURIComponent(cookies["XSRF-TOKEN"]);
     const slug = JSON.parse(yield getText(`${BASE}/n`, {
       method: "POST",
       body: JSON.stringify({ p: payload }),
-      headers: Object.assign({ "Content-Type": "application/json", "X-XSRF-TOKEN": decodeURIComponent(cookies["XSRF-TOKEN"] || "") }, headers)
+      headers: postHeaders
     })).x;
     const url = `${BASE}/n/${slug}`;
     const res = yield send(url, { headers });
@@ -643,7 +669,7 @@ function getStreams(tmdbId, mediaType) {
       const out = yield Promise.all(chips.map((chip) => __async(null, null, function* () {
         const label = chip.text().replace(/\s+/g, " ").trim();
         try {
-          const embed = yield embedUrl(chip.attr("data-p"), hit.cookies);
+          const embed = yield embedUrl(chip.attr("data-p"), hit.cookies, hit.csrf, hit.url);
           return (yield resolveEmbed(embed, BASE + "/")).map((s) => {
             const q = s.quality !== "auto" ? s.quality : (label.match(/\d{3,4}p/) || [])[0] || "auto";
             return { name: "Filmo", title: `${s.host} \xB7 ${label}`, url: s.url, quality: q, headers: s.headers };

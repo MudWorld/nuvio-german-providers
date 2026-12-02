@@ -32,6 +32,12 @@
       "title": "Matrix"
     },
     {
+      "provider": "filmo",
+      "tmdb": 603,
+      "type": "movie",
+      "title": "Matrix"
+    },
+    {
       "provider": "filmfrei24",
       "tmdb": 97546,
       "type": "tv",

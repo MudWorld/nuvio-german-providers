@@ -306,6 +306,18 @@ function supervideo(url) {
     return jwplayer(unpack(html) || "", url).map((s) => Object.assign(s, { headers: { Referer: origin(url) + "/" } }));
   });
 }
+function isValidHlsPlaylist(url, headers) {
+  return __async(this, null, function* () {
+    try {
+      const res = yield send(url, { headers: Object.assign({ "User-Agent": UA }, headers) });
+      if (!res.ok) return false;
+      const text = yield res.text();
+      return text.trimStart().startsWith("#EXTM3U");
+    } catch (e) {
+      return false;
+    }
+  });
+}
 function vidhidepro(url, referer) {
   return __async(this, null, function* () {
     const embed = url.replace(/\/(d|download|file|f)\//, "/v/");
@@ -317,7 +329,11 @@ function vidhidepro(url, referer) {
       try {
         const map = JSON.parse(links);
         const urls = ["hls4", "hls3", "hls2"].map((k) => map[k]).filter((u) => typeof u === "string" && u).map((u) => u.startsWith("/") ? origin(embed) + u : u);
-        if (urls.length) return urls.map((u) => ({ url: u, quality: "auto", headers }));
+        for (const u of urls) {
+          if (yield isValidHlsPlaylist(u, headers)) {
+            return [{ url: u, quality: "auto", headers }];
+          }
+        }
       } catch (e) {
       }
     }

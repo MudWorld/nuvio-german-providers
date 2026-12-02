@@ -1,5 +1,29 @@
-import { getText, UA, send } from '../../shared/http.js';
+import { getText, request, UA, send } from '../../shared/http.js';
 import { score } from '../../shared/match.js';
+
+export const SERIENSTREAM_BASES = ['https://serienstream.to', 'https://serienstream.cx', 'https://s.to'];
+
+// Try the active base first, falling back through alternative mirrors on transport/5xx/challenge errors
+export async function getSiteText(bases, state, pathOrFn, optsForBase) {
+    const ordered = [state.base].concat(bases.filter(b => b !== state.base));
+    let lastErr;
+    for (const base of ordered) {
+        const path = typeof pathOrFn === 'function' ? pathOrFn(base) : pathOrFn;
+        const opts = typeof optsForBase === 'function' ? optsForBase(base) : optsForBase;
+        try {
+            const res = await request(base + path, opts);
+            const html = await res.text();
+            if (!html || /cf-turnstile|Just a moment|challenge-platform/i.test(html.slice(0, 4096))) {
+                throw new Error(`blocked/empty ${base}${path}`);
+            }
+            state.base = base;
+            return html;
+        } catch (e) {
+            lastErr = e;
+        }
+    }
+    throw lastErr || new Error('all site domains failed');
+}
 
 // Aniworld and Serienstream hide hosters behind a 30x redirect. Let the client follow it and take the final URL:
 // aniworld sends that 301 with "content-encoding: gzip" and an empty body, which OkHttp (Nuvio desktop/Android)
