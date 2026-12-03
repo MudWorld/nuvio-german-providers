@@ -685,7 +685,7 @@ var tmdbKey = (site, tmdbId, season, episode, part) => `${site}:tmdb/${tmdbId}/$
 var LINK_LIMIT = typeof process !== "undefined" && process.env && process.env.WP_PREFETCH ? 8 : 2;
 var RANK = ["voe", "filemoon", "vidmoly", "vidoza", "streamtape"];
 var rank = (l) => (/^deutsch$/i.test(l.lang || "") ? 0 : /dt\.|deutsch/i.test(l.lang || "") ? 10 : 20) + (RANK.indexOf(String(l.provider || "").toLowerCase()) + 1 || RANK.length + 1);
-var FAST_PATH = false;
+var FAST_PATH = true;
 async function fromTmdbStore(site, label, tmdbId, season, episode, resolveEmbed2, referer) {
   if (!FAST_PATH) return [];
   const used = [];

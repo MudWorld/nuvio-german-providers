@@ -38,8 +38,8 @@ const rank = l => (/^deutsch$/i.test(l.lang || '') ? 0 : /dt\.|deutsch/i.test(l.
     + (RANK.indexOf(String(l.provider || '').toLowerCase()) + 1 || RANK.length + 1);
 
 // streams for this episode straight from the store, [] when it is not there (or every stored link is dead)
-// Switched off in 1.0.15/1.0.16: kept off until iPad Build 16 (with the QuickJS drain fix) is installed; the keys are still written for later.
-const FAST_PATH = false;
+// Re-enabled in 1.0.24 now that iPad Build 19 (QuickJS drain, crash-free AES-GCM, 4 MB stack) is verified stable.
+const FAST_PATH = true;
 
 export async function fromTmdbStore(site, label, tmdbId, season, episode, resolveEmbed, referer) {
     if (!FAST_PATH) return [];
