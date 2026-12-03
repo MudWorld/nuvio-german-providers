@@ -1,6 +1,7 @@
 import { getText, postJson, provider } from '../../shared/http.js';
 import { getMeta } from '../../shared/tmdb.js';
-import { resolveAll } from '../../shared/extractors/index.js';
+import { resolveEmbed } from '../../shared/extractors/index.js';
+import { fromMediaEmbedStore, saveMediaEmbedStore } from '../../shared/linkstore.js';
 
 const CLOUD = 'https://meinecloud.click';
 
@@ -8,6 +9,19 @@ const CLOUD = 'https://meinecloud.click';
 // meinecloud.click player keyed by IMDb id (/movie/<imdb>, /serial/<imdb>), so we go there directly.
 async function getStreams(tmdbId, mediaType, season, episode) {
     try {
+        const fast = await fromMediaEmbedStore(
+            'hdfilme', 'de', mediaType, tmdbId, season, episode,
+            url => resolveEmbed(url, CLOUD + '/'),
+            s => ({
+                name: 'HDFilme',
+                title: `${s.host} · Deutsch${s.quality !== 'auto' ? ' · ' + s.quality : ''}`,
+                url: s.url,
+                quality: s.quality,
+                headers: s.headers,
+            })
+        );
+        if (fast.length) return fast;
+
         const meta = await getMeta(tmdbId, mediaType);
         if (!meta.imdbId) return [];
         const page = `${CLOUD}/${mediaType === 'tv' ? 'serial' : 'movie'}/${meta.imdbId}`;
@@ -22,8 +36,15 @@ async function getStreams(tmdbId, mediaType, season, episode) {
         } else {
             links = (res.sources || []).map(s => s.url);
         }
-        const streams = await resolveAll(links.filter(Boolean), page);
-        return streams.map(s => ({
+        const workingEmbeds = [];
+        const lists = await Promise.all(links.filter(Boolean).map(async embed => {
+            const url = embed.startsWith('//') ? 'https:' + embed : embed;
+            const r = await resolveEmbed(url, page);
+            if (r.length) workingEmbeds.push({ provider: r[0].host || 'hoster', lang: 'Deutsch', embed: url });
+            return r;
+        }));
+        if (workingEmbeds.length) await saveMediaEmbedStore('hdfilme', 'de', mediaType, tmdbId, season, episode, workingEmbeds);
+        return [].concat(...lists).map(s => ({
             name: 'HDFilme',
             title: `${s.host} · Deutsch${s.quality !== 'auto' ? ' · ' + s.quality : ''}`,
             url: s.url,

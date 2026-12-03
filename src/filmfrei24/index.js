@@ -30,4 +30,4 @@ async function getStreams(tmdbId, mediaType, season, episode) {
     return [];
 }
 
-module.exports = provider(getStreams);
+module.exports = provider(getStreams, { id: 'filmfrei24', lang: 'de', ttl: 7200 });

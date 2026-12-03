@@ -3,6 +3,7 @@ import { getMeta } from '../../shared/tmdb.js';
 import { norm, pickBest } from '../../shared/match.js';
 import { load, all } from '../../shared/dom.js';
 import { resolveEmbed } from '../../shared/extractors/index.js';
+import { fromMediaEmbedStore, saveMediaEmbedStore } from '../../shared/linkstore.js';
 
 const BASE = 'https://filmo.to';
 
@@ -44,6 +45,19 @@ async function embedUrl(payload, cookies, csrf, refererUrl) {
 async function getStreams(tmdbId, mediaType) {
     if (mediaType !== 'movie') return [];
     try {
+        const fast = await fromMediaEmbedStore(
+            'filmo', 'de', 'movie', tmdbId, 0, 0,
+            url => resolveEmbed(url, BASE + '/'),
+            (s, l) => ({
+                name: 'Filmo',
+                title: `${s.host} · ${l.lang || 'Deutsch'}`,
+                url: s.url,
+                quality: s.quality !== 'auto' ? s.quality : (((l.lang || '').match(/\d{3,4}p/) || [])[0] || 'auto'),
+                headers: s.headers,
+            })
+        );
+        if (fast.length) return fast;
+
         const meta = await getMeta(tmdbId, mediaType);
         const titles = meta.titles.map(norm);
         let hit = null;
@@ -64,11 +78,16 @@ async function getStreams(tmdbId, mediaType) {
             const id = c.attr('data-movie-link-id') || c.attr('data-p');
             return seen[id] ? false : (seen[id] = true);
         });
+        const workingEmbeds = [];
         const out = await Promise.all(chips.map(async chip => {
             const label = chip.text().replace(/\s+/g, ' ').trim();
             try {
                 const embed = await embedUrl(chip.attr('data-p'), hit.cookies, hit.csrf, hit.url);
-                return (await resolveEmbed(embed, BASE + '/')).map(s => {
+                const resolved = await resolveEmbed(embed, BASE + '/');
+                if (resolved.length && embed) {
+                    workingEmbeds.push({ provider: resolved[0].host || 'hoster', lang: label || 'Deutsch', embed });
+                }
+                return resolved.map(s => {
                     const q = s.quality !== 'auto' ? s.quality : ((label.match(/\d{3,4}p/) || [])[0] || 'auto');
                     return { name: 'Filmo', title: `${s.host} · ${label}`, url: s.url, quality: q, headers: s.headers };
                 });
@@ -77,6 +96,9 @@ async function getStreams(tmdbId, mediaType) {
                 return [];
             }
         }));
+        if (workingEmbeds.length) {
+            await saveMediaEmbedStore('filmo', 'de', 'movie', tmdbId, 0, 0, workingEmbeds);
+        }
         return [].concat(...out);
     } catch (e) {
         console.error(`[Filmo] ${e.message}`);

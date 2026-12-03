@@ -78,6 +78,68 @@ export async function saveTmdbLinks(site, tmdbId, season, episode, partLinks) {
     }
 }
 
+// ---- universal language-separated embed & stream cache (movies + series) ------------------------------------------
+// Strict separation by language bucket ("de" vs "en") and mediaType ("movie" vs "tv") so German and English links
+// can never mix and movie/series TMDB IDs can never collide.
+const mediaKey = (site, lang, mediaType, tmdbId, season, episode) => {
+    const type = mediaType === 'movie' ? 'movie' : 'tv';
+    const s = type === 'movie' ? 0 : (+season || 0);
+    const e = type === 'movie' ? 0 : (+episode || 0);
+    return `${site}:${lang}:tmdb/${type}/${tmdbId}/${s}/${e}`;
+};
+
+export function langBucket(label) {
+    const t = String(label || '').trim();
+    if (/deutsch|german|ger[\s._-]*sub|dt\.\s*ut|\bde\b|\bomu\b/i.test(t)) return 'de';
+    if (/englisch|english|\beng\b|\ben\b|\bov\b/i.test(t)) return 'en';
+    return null;
+}
+
+export async function fromMediaEmbedStore(site, lang, mediaType, tmdbId, season, episode, resolveFn, formatFn) {
+    if (!FAST_PATH || (lang !== 'de' && lang !== 'en')) return [];
+    const key = `${mediaKey(site, lang, mediaType, tmdbId, season, episode)}/p1`;
+    const links = await storedLinks(key);
+    if (!links.length) return [];
+    const out = [];
+    let found = 0;
+    for (const l of links.slice().sort((x, y) => rank(x) - rank(y))) {
+        if (found >= 3) break;
+        const streams = await resolveFn(l.embed);
+        if (!streams.length) {
+            await dropLink(key, l.embed);
+            continue;
+        }
+        found++;
+        out.push(...streams.map(st => formatFn(st, l)));
+    }
+    return out;
+}
+
+export async function saveMediaEmbedStore(site, lang, mediaType, tmdbId, season, episode, entries) {
+    if ((lang !== 'de' && lang !== 'en') || !entries || !entries.length) return;
+    const key = `${mediaKey(site, lang, mediaType, tmdbId, season, episode)}/p1`;
+    await saveLinks(key, entries);
+}
+
+export async function fromStreamCache(site, lang, mediaType, tmdbId, season, episode) {
+    if (!FAST_PATH || (lang !== 'de' && lang !== 'en')) return [];
+    const key = mediaKey(site, lang, mediaType, tmdbId, season, episode);
+    try {
+        const d = await getJson(`${STORE}/streams?k=${encodeURIComponent(key)}`);
+        return Array.isArray(d.streams) ? d.streams : [];
+    } catch (e) {
+        return [];
+    }
+}
+
+export async function saveStreamCache(site, lang, mediaType, tmdbId, season, episode, streams, ttl = 3600) {
+    if ((lang !== 'de' && lang !== 'en') || !streams || !streams.length) return;
+    const key = mediaKey(site, lang, mediaType, tmdbId, season, episode);
+    try {
+        await postJson(`${STORE}/streams`, { k: key, ttl, streams: streams.slice(0, 12) });
+    } catch (e) { /* cache is a bonus */ }
+}
+
 // ask the helper and wait for its answer (it opens the page in Chrome, which takes a few seconds)
 export async function askHelper(keys, pages, maxMs = 20000) {
     try {

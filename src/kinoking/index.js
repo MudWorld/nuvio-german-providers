@@ -3,6 +3,7 @@ import { getMeta } from '../../shared/tmdb.js';
 import { pickBest } from '../../shared/match.js';
 import { load, all } from '../../shared/dom.js';
 import { resolveEmbed } from '../../shared/extractors/index.js';
+import { fromMediaEmbedStore, saveMediaEmbedStore } from '../../shared/linkstore.js';
 import { meineCloud } from './meinecloud.js';
 
 const BASE = 'https://kinoking.cc';
@@ -31,6 +32,19 @@ async function findEntry(meta) {
 async function getStreams(tmdbId, mediaType, season, episode) {
     if (mediaType !== 'tv') return [];
     try {
+        const fast = await fromMediaEmbedStore(
+            'kinoking', 'de', 'tv', tmdbId, season, episode,
+            resolve,
+            s => ({
+                name: 'KinoKing',
+                title: `${s.host} · Deutsch · ${s.quality}`,
+                url: s.url,
+                quality: s.quality,
+                headers: s.headers,
+            })
+        );
+        if (fast.length) return fast;
+
         const meta = await getMeta(tmdbId, mediaType);
         const entry = await findEntry(meta);
         if (!entry) return [];
@@ -38,8 +52,15 @@ async function getStreams(tmdbId, mediaType, season, episode) {
         const json = (html.match(/const allEpisodesData = (.*)/) || [])[1];
         const ep = JSON.parse(json.replace(/;\s*$/, '')).find(e => +e.season_number === season && +e.episode_number === episode);
         const embeds = (ep ? (ep.video_links || '').split(',') : []).map(e => e.trim()).filter((e, i, a) => e && a.indexOf(e) === i);
-        const streams = [].concat(...await Promise.all(embeds.map(resolve)));
-        return streams.map(s => ({
+        const workingEmbeds = [];
+        const lists = await Promise.all(embeds.map(async embed => {
+            const url = embed.startsWith('//') ? 'https:' + embed : embed;
+            const r = await resolve(url);
+            if (r.length) workingEmbeds.push({ provider: r[0].host || 'hoster', lang: 'Deutsch', embed: url });
+            return r;
+        }));
+        if (workingEmbeds.length) await saveMediaEmbedStore('kinoking', 'de', 'tv', tmdbId, season, episode, workingEmbeds);
+        return [].concat(...lists).map(s => ({
             name: 'KinoKing',
             title: `${s.host} · Deutsch · ${s.quality}`,
             url: s.url,

@@ -126,3 +126,47 @@ async function getStreams(tmdbId, mediaType, season, episode) {
 }
 
 module.exports = { getStreams };
+/* WatchParty shared server stream cache (strictly :en:, movies + series) */
+(function __wpAttachEnCache() {
+    var __orig = (typeof module !== 'undefined' && module.exports && module.exports.getStreams) || (typeof getStreams === 'function' ? getStreams : null);
+    if (typeof __orig !== 'function') return;
+    var __SITE = "en_vidly", __TTL = 3600;
+    var __ENDPOINT = 'https://sync.mudworld.space/v1/links/streams';
+    var __UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+    function __fetchTimeout(url, opts, ms) {
+        var ac = typeof AbortController === 'function' ? new AbortController() : null;
+        var timer = null;
+        var p = fetch(url, ac ? Object.assign({}, opts, { signal: ac.signal }) : opts);
+        if (typeof setTimeout !== 'function') return p;
+        return new Promise(function (resolve, reject) {
+            timer = setTimeout(function () { if (ac) try { ac.abort(); } catch (_) {} reject(new Error('cache timeout')); }, ms);
+            p.then(function (r) { clearTimeout(timer); resolve(r); }, function (e) { clearTimeout(timer); reject(e); });
+        });
+    }
+    async function __wrapped(tmdbId, mediaType, season, episode) {
+        var type = mediaType === 'movie' ? 'movie' : 'tv';
+        var s = type === 'movie' ? 0 : (Number(season) || 0);
+        var e = type === 'movie' ? 0 : (Number(episode) || 0);
+        var key = __SITE + ':en:tmdb/' + type + '/' + tmdbId + '/' + s + '/' + e;
+        try {
+            var res = await __fetchTimeout(__ENDPOINT + '?k=' + encodeURIComponent(key), { headers: { 'User-Agent': __UA } }, 2500);
+            if (res && res.ok) {
+                var data = JSON.parse(await res.text());
+                if (data && Array.isArray(data.streams) && data.streams.length) return data.streams;
+            }
+        } catch (_) {}
+        var streams = (await __orig(tmdbId, mediaType, season, episode)) || [];
+        if (Array.isArray(streams) && streams.length) {
+            try {
+                await __fetchTimeout(__ENDPOINT, {
+                    method: 'POST',
+                    headers: { 'User-Agent': __UA, 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ k: key, ttl: __TTL, streams: streams.slice(0, 12) })
+                }, 2500);
+            } catch (_) {}
+        }
+        return streams;
+    }
+    if (typeof module !== 'undefined' && module.exports) module.exports.getStreams = __wrapped;
+    if (typeof globalThis !== 'undefined' && globalThis.getStreams === __orig) globalThis.getStreams = __wrapped;
+})();

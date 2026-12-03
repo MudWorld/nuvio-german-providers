@@ -33,4 +33,4 @@ async function getStreams(tmdbId, mediaType) {
     return [];
 }
 
-module.exports = provider(getStreams);
+module.exports = provider(getStreams, { id: 'netzkino', lang: 'de', ttl: 21600 });

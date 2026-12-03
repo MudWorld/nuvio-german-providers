@@ -3,4 +3,4 @@ import { aurora } from './aurora.js';
 
 const getStreams = aurora({ name: 'DMAX', mainUrl: 'https://dmax.de', serviceIdentifier: 'dmaxde', mediathekSlug: 'sendungen', apiTokenRealm: 'de' });
 
-module.exports = provider(getStreams);
+module.exports = provider(getStreams, { id: 'dmax', lang: 'de', ttl: 3600 });

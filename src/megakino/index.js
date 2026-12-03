@@ -2,7 +2,8 @@ import { request, getText, postForm, provider } from '../../shared/http.js';
 import { getMeta } from '../../shared/tmdb.js';
 import { pickBest } from '../../shared/match.js';
 import { load, all } from '../../shared/dom.js';
-import { resolveAll } from '../../shared/extractors/index.js';
+import { resolveEmbed } from '../../shared/extractors/index.js';
+import { fromMediaEmbedStore, saveMediaEmbedStore } from '../../shared/linkstore.js';
 
 let base = null;
 
@@ -15,6 +16,19 @@ async function session() {
 
 async function getStreams(tmdbId, mediaType, season, episode) {
     try {
+        const fast = await fromMediaEmbedStore(
+            'megakino', 'de', mediaType, tmdbId, season, episode,
+            url => resolveEmbed(url, 'https://megakino4.to/'),
+            s => ({
+                name: 'Megakino',
+                title: `${s.host} · Deutsch${s.quality !== 'auto' ? ' · ' + s.quality : ''}`,
+                url: s.url,
+                quality: s.quality,
+                headers: s.headers,
+            })
+        );
+        if (fast.length) return fast;
+
         const meta = await getMeta(tmdbId, mediaType);
         const headers = await session();
         let hit = null;
@@ -36,8 +50,15 @@ async function getStreams(tmdbId, mediaType, season, episode) {
         const links = mediaType === 'tv'
             ? $(`select[id="ep${episode}"] option`).map((i, o) => $(o).attr('value')).get()
             : $('div.pmovie__player iframe').map((i, f) => $(f).attr('src') || $(f).attr('data-src')).get();
-        const streams = await resolveAll(links.filter(l => /^(https?:)?\/\//.test(l || '')), base + '/');
-        return streams.map(s => ({
+        const validLinks = links.filter(l => /^(https?:)?\/\//.test(l || '')).map(l => (l.startsWith('//') ? 'https:' + l : l));
+        const workingEmbeds = [];
+        const lists = await Promise.all(validLinks.map(async embed => {
+            const r = await resolveEmbed(embed, base + '/');
+            if (r.length) workingEmbeds.push({ provider: r[0].host || 'hoster', lang: 'Deutsch', embed });
+            return r;
+        }));
+        if (workingEmbeds.length) await saveMediaEmbedStore('megakino', 'de', mediaType, tmdbId, season, episode, workingEmbeds);
+        return [].concat(...lists).map(s => ({
             name: 'Megakino',
             title: `${s.host} · Deutsch${s.quality !== 'auto' ? ' · ' + s.quality : ''}`,
             url: s.url,

@@ -47,4 +47,4 @@ async function getStreams(tmdbId, mediaType, season, episode) {
     return [];
 }
 
-module.exports = provider(getStreams);
+module.exports = provider(getStreams, { id: 'plutotv', lang: 'de', ttl: 3600 });

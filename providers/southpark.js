@@ -58,11 +58,52 @@ function decorate(s) {
   const host = ((s.title || "").split(" \xB7 ")[0].match(/^[\w-]+\.[a-z]{2,}$/) || [])[0];
   return { lang, stream: Object.assign({}, s, { name: [s.name, lang, host].filter(Boolean).join(" \xB7 "), title, quality }) };
 }
-function provider(getStreams2) {
+var STREAM_CACHE_ENDPOINT = "https://sync.mudworld.space/v1/links/streams";
+function streamCacheKey(site, lang, mediaType, tmdbId, season, episode) {
+  const type = mediaType === "movie" ? "movie" : "tv";
+  const s = type === "movie" ? 0 : +season || 0;
+  const e = type === "movie" ? 0 : +episode || 0;
+  return `${site}:${lang}:tmdb/${type}/${tmdbId}/${s}/${e}`;
+}
+async function readServerStreams(key) {
+  try {
+    const res = await send(`${STREAM_CACHE_ENDPOINT}?k=${encodeURIComponent(key)}`, { headers: { "User-Agent": UA } });
+    if (!res.ok) return [];
+    const d = JSON.parse(await res.text());
+    return Array.isArray(d.streams) ? d.streams : [];
+  } catch (e) {
+    return [];
+  }
+}
+async function writeServerStreams(key, streams, ttl) {
+  if (!streams || !streams.length) return;
+  try {
+    await send(STREAM_CACHE_ENDPOINT, {
+      method: "POST",
+      headers: { "User-Agent": UA, "Content-Type": "application/json" },
+      body: JSON.stringify({ k: key, ttl, streams: streams.slice(0, 12) })
+    });
+  } catch (e) {
+  }
+}
+function provider(getStreams2, cacheOpts) {
   return {
     async getStreams(tmdbId, mediaType, season, episode) {
       deadline = Date.now() + DEADLINE_MS;
       if (mediaType !== "movie") mediaType = "tv";
+      const useCache = cacheOpts && cacheOpts.id && (cacheOpts.lang === "de" || cacheOpts.lang === "en" || cacheOpts.lang === "both");
+      if (useCache) {
+        if (cacheOpts.lang === "both") {
+          const [deCached, enCached] = [
+            await readServerStreams(streamCacheKey(cacheOpts.id, "de", mediaType, tmdbId, season, episode)),
+            await readServerStreams(streamCacheKey(cacheOpts.id, "en", mediaType, tmdbId, season, episode))
+          ];
+          if (deCached.length || enCached.length) return deCached.concat(enCached);
+        } else {
+          const cached = await readServerStreams(streamCacheKey(cacheOpts.id, cacheOpts.lang, mediaType, tmdbId, season, episode));
+          if (cached.length) return cached;
+        }
+      }
       let streams = [];
       try {
         streams = await getStreams2(tmdbId, mediaType, season, episode) || [];
@@ -78,7 +119,24 @@ function provider(getStreams2) {
         cancel(timer);
       }
       const rank = (lang) => lang === "Deutsch" ? 0 : /dt\. UT|OmU/.test(lang) ? 1 : 2;
-      return streams.map(decorate).map((d, i) => [rank(d.lang), i, d.stream]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((d) => d[2]);
+      const decorated = streams.map(decorate);
+      const sorted = decorated.map((d, i) => [rank(d.lang), i, d.stream]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((d) => d[2]);
+      if (useCache && sorted.length) {
+        const ttl = cacheOpts.ttl || 3600;
+        if (cacheOpts.lang === "both") {
+          const deOnly = decorated.filter((d) => d.lang === "Deutsch" || /dt\. UT|OmU/.test(d.lang)).map((d) => d.stream);
+          const enOnly = decorated.filter((d) => d.lang === "Englisch" || d.lang === "OV" || /engl\. UT/.test(d.lang)).map((d) => d.stream);
+          if (deOnly.length) await writeServerStreams(streamCacheKey(cacheOpts.id, "de", mediaType, tmdbId, season, episode), deOnly, ttl);
+          if (enOnly.length) await writeServerStreams(streamCacheKey(cacheOpts.id, "en", mediaType, tmdbId, season, episode), enOnly, ttl);
+        } else if (cacheOpts.lang === "de") {
+          const deOnly = decorated.filter((d) => d.lang === "Deutsch" || /dt\. UT|OmU/.test(d.lang)).map((d) => d.stream);
+          if (deOnly.length) await writeServerStreams(streamCacheKey(cacheOpts.id, "de", mediaType, tmdbId, season, episode), deOnly, ttl);
+        } else {
+          const enOnly = decorated.filter((d) => d.lang === "Englisch" || d.lang === "OV" || /engl\. UT/.test(d.lang)).map((d) => d.stream);
+          if (enOnly.length) await writeServerStreams(streamCacheKey(cacheOpts.id, "en", mediaType, tmdbId, season, episode), enOnly, ttl);
+        }
+      }
+      return sorted;
     }
   };
 }
@@ -123,4 +181,4 @@ async function getStreams(tmdbId, mediaType, season, episode) {
   }
   return [];
 }
-module.exports = provider(getStreams);
+module.exports = provider(getStreams, { id: "southpark", lang: "both", ttl: 3600 });

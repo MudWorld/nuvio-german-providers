@@ -68,4 +68,4 @@ async function getStreams(tmdbId, mediaType, season, episode) {
     return [];
 }
 
-module.exports = provider(getStreams);
+module.exports = provider(getStreams, { id: 'arte', lang: 'de', ttl: 21600 });

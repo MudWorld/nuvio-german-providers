@@ -37,4 +37,4 @@ async function getStreams(tmdbId, mediaType, season, episode) {
     return [];
 }
 
-module.exports = provider(getStreams);
+module.exports = provider(getStreams, { id: 'southpark', lang: 'both', ttl: 3600 });

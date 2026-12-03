@@ -3,6 +3,7 @@ import { getMeta } from '../../shared/tmdb.js';
 import { pickBest } from '../../shared/match.js';
 import { load, all } from '../../shared/dom.js';
 import { resolveEmbed } from '../../shared/extractors/index.js';
+import { fromMediaEmbedStore, saveMediaEmbedStore } from '../../shared/linkstore.js';
 
 const BASE = 'https://flixitv-stream.eu';
 
@@ -28,6 +29,14 @@ async function hubu(url) {
 
 async function getStreams(tmdbId, mediaType, season, episode) {
     try {
+        const resolveFlixi = url => (/hubu\.cloud/.test(url) ? hubu(url) : resolveEmbed(url, BASE + '/'));
+        const fast = await fromMediaEmbedStore(
+            'flixitv', 'de', mediaType, tmdbId, season, episode,
+            resolveFlixi,
+            s => ({ name: 'FlixiTV', title: `${s.host} · Deutsch`, url: s.url, quality: s.quality, headers: s.headers })
+        );
+        if (fast.length) return fast;
+
         const tv = mediaType === 'tv';
         const meta = await getMeta(tmdbId, mediaType);
         let hit = null;
@@ -50,9 +59,15 @@ async function getStreams(tmdbId, mediaType, season, episode) {
             if (!row) return [];
             watch = absolute(row.find('td:first-child a').attr('href'), BASE + '/').replace('/watch?', '/watch/?');
         }
-        const iframe = load(await getText(watch))('iframe').first().attr('src');
-        if (!iframe) return [];
-        const streams = /hubu\.cloud/.test(iframe) ? await hubu(iframe) : await resolveEmbed(iframe, BASE + '/');
+        const rawIframe = load(await getText(watch))('iframe').first().attr('src');
+        if (!rawIframe) return [];
+        const iframe = rawIframe.startsWith('//') ? 'https:' + rawIframe : rawIframe;
+        const streams = await resolveFlixi(iframe);
+        if (streams.length) {
+            await saveMediaEmbedStore('flixitv', 'de', mediaType, tmdbId, season, episode, [
+                { provider: streams[0].host || 'hoster', lang: 'Deutsch', embed: iframe },
+            ]);
+        }
         return streams.map(s => ({ name: 'FlixiTV', title: `${s.host} · Deutsch`, url: s.url, quality: s.quality, headers: s.headers }));
     } catch (e) {
         console.error(`[FlixiTV] ${e.message}`);

@@ -58,11 +58,52 @@ function decorate(s) {
   const host = ((s.title || "").split(" \xB7 ")[0].match(/^[\w-]+\.[a-z]{2,}$/) || [])[0];
   return { lang, stream: Object.assign({}, s, { name: [s.name, lang, host].filter(Boolean).join(" \xB7 "), title, quality: quality2 }) };
 }
-function provider(getStreams2) {
+var STREAM_CACHE_ENDPOINT = "https://sync.mudworld.space/v1/links/streams";
+function streamCacheKey(site, lang, mediaType, tmdbId, season, episode) {
+  const type = mediaType === "movie" ? "movie" : "tv";
+  const s = type === "movie" ? 0 : +season || 0;
+  const e = type === "movie" ? 0 : +episode || 0;
+  return `${site}:${lang}:tmdb/${type}/${tmdbId}/${s}/${e}`;
+}
+async function readServerStreams(key) {
+  try {
+    const res = await send(`${STREAM_CACHE_ENDPOINT}?k=${encodeURIComponent(key)}`, { headers: { "User-Agent": UA } });
+    if (!res.ok) return [];
+    const d = JSON.parse(await res.text());
+    return Array.isArray(d.streams) ? d.streams : [];
+  } catch (e) {
+    return [];
+  }
+}
+async function writeServerStreams(key, streams, ttl) {
+  if (!streams || !streams.length) return;
+  try {
+    await send(STREAM_CACHE_ENDPOINT, {
+      method: "POST",
+      headers: { "User-Agent": UA, "Content-Type": "application/json" },
+      body: JSON.stringify({ k: key, ttl, streams: streams.slice(0, 12) })
+    });
+  } catch (e) {
+  }
+}
+function provider(getStreams2, cacheOpts) {
   return {
     async getStreams(tmdbId, mediaType, season, episode) {
       deadline = Date.now() + DEADLINE_MS;
       if (mediaType !== "movie") mediaType = "tv";
+      const useCache = cacheOpts && cacheOpts.id && (cacheOpts.lang === "de" || cacheOpts.lang === "en" || cacheOpts.lang === "both");
+      if (useCache) {
+        if (cacheOpts.lang === "both") {
+          const [deCached, enCached] = [
+            await readServerStreams(streamCacheKey(cacheOpts.id, "de", mediaType, tmdbId, season, episode)),
+            await readServerStreams(streamCacheKey(cacheOpts.id, "en", mediaType, tmdbId, season, episode))
+          ];
+          if (deCached.length || enCached.length) return deCached.concat(enCached);
+        } else {
+          const cached = await readServerStreams(streamCacheKey(cacheOpts.id, cacheOpts.lang, mediaType, tmdbId, season, episode));
+          if (cached.length) return cached;
+        }
+      }
       let streams = [];
       try {
         streams = await getStreams2(tmdbId, mediaType, season, episode) || [];
@@ -77,8 +118,25 @@ function provider(getStreams2) {
         });
         cancel(timer);
       }
-      const rank = (lang) => lang === "Deutsch" ? 0 : /dt\. UT|OmU/.test(lang) ? 1 : 2;
-      return streams.map(decorate).map((d, i) => [rank(d.lang), i, d.stream]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((d) => d[2]);
+      const rank2 = (lang) => lang === "Deutsch" ? 0 : /dt\. UT|OmU/.test(lang) ? 1 : 2;
+      const decorated = streams.map(decorate);
+      const sorted = decorated.map((d, i) => [rank2(d.lang), i, d.stream]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((d) => d[2]);
+      if (useCache && sorted.length) {
+        const ttl = cacheOpts.ttl || 3600;
+        if (cacheOpts.lang === "both") {
+          const deOnly = decorated.filter((d) => d.lang === "Deutsch" || /dt\. UT|OmU/.test(d.lang)).map((d) => d.stream);
+          const enOnly = decorated.filter((d) => d.lang === "Englisch" || d.lang === "OV" || /engl\. UT/.test(d.lang)).map((d) => d.stream);
+          if (deOnly.length) await writeServerStreams(streamCacheKey(cacheOpts.id, "de", mediaType, tmdbId, season, episode), deOnly, ttl);
+          if (enOnly.length) await writeServerStreams(streamCacheKey(cacheOpts.id, "en", mediaType, tmdbId, season, episode), enOnly, ttl);
+        } else if (cacheOpts.lang === "de") {
+          const deOnly = decorated.filter((d) => d.lang === "Deutsch" || /dt\. UT|OmU/.test(d.lang)).map((d) => d.stream);
+          if (deOnly.length) await writeServerStreams(streamCacheKey(cacheOpts.id, "de", mediaType, tmdbId, season, episode), deOnly, ttl);
+        } else {
+          const enOnly = decorated.filter((d) => d.lang === "Englisch" || d.lang === "OV" || /engl\. UT/.test(d.lang)).map((d) => d.stream);
+          if (enOnly.length) await writeServerStreams(streamCacheKey(cacheOpts.id, "en", mediaType, tmdbId, season, episode), enOnly, ttl);
+        }
+      }
+      return sorted;
     }
   };
 }
@@ -608,6 +666,70 @@ async function resolveEmbed(url, referer) {
   }
 }
 
+// shared/linkstore.js
+var STORE = "https://sync.mudworld.space/v1/links";
+async function storedLinks(key) {
+  try {
+    const d = await getJson(`${STORE}?k=${encodeURIComponent(key)}`);
+    return Array.isArray(d.links) ? d.links : [];
+  } catch (e) {
+    return [];
+  }
+}
+async function saveLinks(key, links) {
+  if (!links.length) return;
+  try {
+    await postJson(STORE, { k: key, links });
+  } catch (e) {
+  }
+}
+async function dropLink(key, embed) {
+  try {
+    await postJson(`${STORE}/bad`, { k: key, embed });
+  } catch (e) {
+  }
+}
+var LINK_LIMIT = typeof process !== "undefined" && process.env && process.env.WP_PREFETCH ? 8 : 2;
+var RANK = ["voe", "filemoon", "vidmoly", "vidoza", "streamtape"];
+var rank = (l) => (/^deutsch$/i.test(l.lang || "") ? 0 : /dt\.|deutsch/i.test(l.lang || "") ? 10 : 20) + (RANK.indexOf(String(l.provider || "").toLowerCase()) + 1 || RANK.length + 1);
+var FAST_PATH = true;
+var mediaKey = (site, lang, mediaType, tmdbId, season, episode) => {
+  const type = mediaType === "movie" ? "movie" : "tv";
+  const s = type === "movie" ? 0 : +season || 0;
+  const e = type === "movie" ? 0 : +episode || 0;
+  return `${site}:${lang}:tmdb/${type}/${tmdbId}/${s}/${e}`;
+};
+function langBucket(label) {
+  const t = String(label || "").trim();
+  if (/deutsch|german|ger[\s._-]*sub|dt\.\s*ut|\bde\b|\bomu\b/i.test(t)) return "de";
+  if (/englisch|english|\beng\b|\ben\b|\bov\b/i.test(t)) return "en";
+  return null;
+}
+async function fromMediaEmbedStore(site, lang, mediaType, tmdbId, season, episode, resolveFn, formatFn) {
+  if (!FAST_PATH || lang !== "de" && lang !== "en") return [];
+  const key = `${mediaKey(site, lang, mediaType, tmdbId, season, episode)}/p1`;
+  const links = await storedLinks(key);
+  if (!links.length) return [];
+  const out = [];
+  let found = 0;
+  for (const l of links.slice().sort((x, y) => rank(x) - rank(y))) {
+    if (found >= 3) break;
+    const streams = await resolveFn(l.embed);
+    if (!streams.length) {
+      await dropLink(key, l.embed);
+      continue;
+    }
+    found++;
+    out.push(...streams.map((st) => formatFn(st, l)));
+  }
+  return out;
+}
+async function saveMediaEmbedStore(site, lang, mediaType, tmdbId, season, episode, entries) {
+  if (lang !== "de" && lang !== "en" || !entries || !entries.length) return;
+  const key = `${mediaKey(site, lang, mediaType, tmdbId, season, episode)}/p1`;
+  await saveLinks(key, entries);
+}
+
 // src/huhuto/index.js
 var BASE = "https://huhu.to";
 var LANG = { de: "Deutsch", en: "Englisch", fr: "Franz\xF6sisch", es: "Spanisch", ja: "Japanisch", jp: "Japanisch" };
@@ -615,12 +737,20 @@ async function sources(tmdbId, mediaType, season, episode) {
   const id = mediaType === "tv" ? `series/tmdb:${tmdbId}:${season}:${episode}` : `video/tmdb:${tmdbId}`;
   return (await getJson(`${BASE}/vod/source/${id}.json?language=de&region=DE`)).sources || [];
 }
-async function resolve(src) {
+async function resolve(src, embedsByLang) {
   let url = src.url;
   if (url.includes("huhu.to/")) url = (await request(url)).url;
-  return (await resolveEmbed(url, `${BASE}/`)).map((s) => ({
+  const langText = (src.languages || ["de"]).map((l) => LANG[l] || l.toUpperCase()).join("/");
+  const resolved = await resolveEmbed(url, `${BASE}/`);
+  if (resolved.length && url) {
+    const bucket = (src.languages || ["de"]).includes("de") ? "de" : langBucket(langText);
+    if (bucket && embedsByLang[bucket]) {
+      embedsByLang[bucket].push({ provider: resolved[0].host || "hoster", lang: langText || "Deutsch", embed: url });
+    }
+  }
+  return resolved.map((s) => ({
     name: "Huhu",
-    title: `${s.host} \xB7 ${(src.languages || ["de"]).map((l) => LANG[l] || l.toUpperCase()).join("/")}`,
+    title: `${s.host} \xB7 ${langText}`,
     url: s.url,
     quality: /\d/.test(s.quality) ? s.quality : /^\d{3,4}p$/.test(src.quality) ? src.quality : "auto",
     headers: s.headers
@@ -628,9 +758,30 @@ async function resolve(src) {
 }
 async function getStreams(tmdbId, mediaType, season, episode) {
   try {
+    const fast = await fromMediaEmbedStore(
+      "huhuto",
+      "de",
+      mediaType,
+      tmdbId,
+      season,
+      episode,
+      (url) => resolveEmbed(url, `${BASE}/`),
+      (s, l) => ({
+        name: "Huhu",
+        title: `${s.host} \xB7 ${l.lang || "Deutsch"}`,
+        url: s.url,
+        quality: s.quality,
+        headers: s.headers
+      })
+    );
+    if (fast.length) return fast;
     const german = (s) => (s.languages || ["de"]).includes("de") ? 0 : 1;
     const list = (await sources(tmdbId, mediaType, season, episode)).filter((s) => s.url).sort((a, b) => german(a) - german(b));
-    return [].concat(...await Promise.all(list.map((s) => resolve(s).catch(() => []))));
+    const embedsByLang = { de: [], en: [] };
+    const out = [].concat(...await Promise.all(list.map((s) => resolve(s, embedsByLang).catch(() => []))));
+    if (embedsByLang.de.length) await saveMediaEmbedStore("huhuto", "de", mediaType, tmdbId, season, episode, embedsByLang.de);
+    if (embedsByLang.en.length) await saveMediaEmbedStore("huhuto", "en", mediaType, tmdbId, season, episode, embedsByLang.en);
+    return out;
   } catch (e) {
     console.error(`[Huhu] ${e.message}`);
   }
