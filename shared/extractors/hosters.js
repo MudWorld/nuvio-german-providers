@@ -160,21 +160,136 @@ export async function mixdrop(url) {
 
 const b64url = s => CryptoJS.enc.Base64.parse(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4));
 
-// AES-GCM without tag check in Node (CTR fallback), and native CryptoJS.mode.GCM in the Nuvio apps
-function gcmDecrypt(key, ivText, payloadText) {
+// Pure-JS AES-256-CTR for GCM payloads (avoids iOS CommonCrypto CCCryptorCreateWithMode(kCCModeGCM) SIGSEGV).
+const AES_SBOX = new Uint8Array(256);
+const AES_RCON = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36];
+(function initAesSbox() {
+    const exp = new Uint8Array(256);
+    const log = new Uint8Array(256);
+    let x = 1;
+    for (let i = 0; i < 256; i++) {
+        exp[i] = x;
+        log[x] = i;
+        x = (x ^ ((x << 1) & 0xff) ^ (x & 0x80 ? 0x1b : 0)) & 0xff;
+    }
+    AES_SBOX[0] = 0x63;
+    for (let i = 1; i < 256; i++) {
+        let s = exp[(255 - log[i]) % 255];
+        let y = s;
+        for (let r = 0; r < 4; r++) {
+            s = ((s << 1) | (s >>> 7)) & 0xff;
+            y ^= s;
+        }
+        AES_SBOX[i] = (y ^ 0x63) & 0xff;
+    }
+})();
+
+function aesXtime(a) { return ((a << 1) ^ (a & 0x80 ? 0x1b : 0)) & 0xff; }
+
+function aesExpandKey(key) {
+    const nk = key.length >>> 2;
+    const nr = nk + 6;
+    const w = new Uint8Array(16 * (nr + 1));
+    w.set(key);
+    for (let i = nk; i < 4 * (nr + 1); i++) {
+        let t0 = w[(i - 1) * 4], t1 = w[(i - 1) * 4 + 1], t2 = w[(i - 1) * 4 + 2], t3 = w[(i - 1) * 4 + 3];
+        if (i % nk === 0) {
+            const tmp = t0;
+            t0 = AES_SBOX[t1] ^ AES_RCON[(i / nk) - 1];
+            t1 = AES_SBOX[t2];
+            t2 = AES_SBOX[t3];
+            t3 = AES_SBOX[tmp];
+        } else if (nk > 6 && i % nk === 4) {
+            t0 = AES_SBOX[t0]; t1 = AES_SBOX[t1]; t2 = AES_SBOX[t2]; t3 = AES_SBOX[t3];
+        }
+        const p = (i - nk) * 4;
+        w[i * 4] = w[p] ^ t0;
+        w[i * 4 + 1] = w[p + 1] ^ t1;
+        w[i * 4 + 2] = w[p + 2] ^ t2;
+        w[i * 4 + 3] = w[p + 3] ^ t3;
+    }
+    return { w, nr };
+}
+
+function aesEncryptBlock(block, ks) {
+    const s = new Uint8Array(block);
+    const w = ks.w;
+    const nr = ks.nr;
+    for (let i = 0; i < 16; i++) s[i] ^= w[i];
+    for (let round = 1; round <= nr; round++) {
+        for (let i = 0; i < 16; i++) s[i] = AES_SBOX[s[i]];
+        let t = s[1]; s[1] = s[5]; s[5] = s[9]; s[9] = s[13]; s[13] = t;
+        t = s[2]; s[2] = s[10]; s[10] = t;
+        t = s[6]; s[6] = s[14]; s[14] = t;
+        t = s[15]; s[15] = s[11]; s[11] = s[7]; s[7] = s[3]; s[3] = t;
+        if (round !== nr) {
+            for (let c = 0; c < 4; c++) {
+                const i = c * 4;
+                const a0 = s[i], a1 = s[i + 1], a2 = s[i + 2], a3 = s[i + 3];
+                const u = a0 ^ a1 ^ a2 ^ a3;
+                s[i] = a0 ^ u ^ aesXtime(a0 ^ a1);
+                s[i + 1] = a1 ^ u ^ aesXtime(a1 ^ a2);
+                s[i + 2] = a2 ^ u ^ aesXtime(a2 ^ a3);
+                s[i + 3] = a3 ^ u ^ aesXtime(a3 ^ a0);
+            }
+        }
+        const off = round * 16;
+        for (let i = 0; i < 16; i++) s[i] ^= w[off + i];
+    }
+    return s;
+}
+
+function wordArrayToBytes(wa) {
+    const out = new Uint8Array(wa.sigBytes);
+    for (let i = 0; i < wa.sigBytes; i++) {
+        out[i] = (wa.words[i >>> 2] >>> (24 - (i % 4) * 8)) & 0xff;
+    }
+    return out;
+}
+
+function bytesToUtf8(bytes) {
+    let out = '';
+    for (let i = 0; i < bytes.length;) {
+        const b0 = bytes[i++];
+        if (b0 < 0x80) {
+            out += String.fromCharCode(b0);
+        } else if ((b0 & 0xe0) === 0xc0) {
+            out += String.fromCharCode(((b0 & 0x1f) << 6) | (bytes[i++] & 0x3f));
+        } else if ((b0 & 0xf0) === 0xe0) {
+            out += String.fromCharCode(((b0 & 0x0f) << 12) | ((bytes[i++] & 0x3f) << 6) | (bytes[i++] & 0x3f));
+        } else if ((b0 & 0xf8) === 0xf0) {
+            let cp = ((b0 & 0x07) << 18) | ((bytes[i++] & 0x3f) << 12) | ((bytes[i++] & 0x3f) << 6) | (bytes[i++] & 0x3f);
+            cp -= 0x10000;
+            out += String.fromCharCode(0xd800 + (cp >> 10), 0xdc00 + (cp & 0x3ff));
+        }
+    }
+    return out;
+}
+
+export function gcmDecrypt(key, ivText, payloadText) {
     const iv = b64url(ivText);
     const data = b64url(payloadText);
     if (iv.sigBytes !== 12 || data.sigBytes <= 16) return null;
-    if (CryptoJS.mode && CryptoJS.mode.GCM) {
-        const plain = aesDecrypt(data, key, { iv, mode: CryptoJS.mode.GCM, padding: CryptoJS.pad.NoPadding });
-        return JSON.parse(plain.toString(CryptoJS.enc.Utf8));
+    const keyBytes = wordArrayToBytes(key);
+    const ivBytes = wordArrayToBytes(iv);
+    const cipherLen = data.sigBytes - 16;
+    const cipherBytes = wordArrayToBytes(data);
+    const ks = aesExpandKey(keyBytes);
+    const counter = new Uint8Array(16);
+    counter.set(ivBytes, 0);
+    const plain = new Uint8Array(cipherLen);
+    let ctr = 2;
+    for (let off = 0; off < cipherLen; off += 16) {
+        counter[12] = (ctr >>> 24) & 0xff;
+        counter[13] = (ctr >>> 16) & 0xff;
+        counter[14] = (ctr >>> 8) & 0xff;
+        counter[15] = ctr & 0xff;
+        const stream = aesEncryptBlock(counter, ks);
+        const n = Math.min(16, cipherLen - off);
+        for (let j = 0; j < n; j++) plain[off + j] = cipherBytes[off + j] ^ stream[j];
+        ctr++;
     }
-    if (!CryptoJS.mode || !CryptoJS.mode.CTR) return null;
-    const ciphertext = CryptoJS.lib.WordArray.create(data.words.slice(0), data.sigBytes - 16);
-    ciphertext.clamp();
-    const counter = CryptoJS.lib.WordArray.create(iv.words.slice(0, 3).concat([2]), 16);
-    const plain = aesDecrypt(ciphertext, key, { iv: counter, mode: CryptoJS.mode.CTR, padding: CryptoJS.pad.NoPadding });
-    return JSON.parse(plain.toString(CryptoJS.enc.Utf8));
+    return JSON.parse(bytesToUtf8(plain));
 }
 
 // Filemoon/Byse player API: GET /api/videos/<code> -> encrypted playback; ported from AniWorld-Downloader (MIT)

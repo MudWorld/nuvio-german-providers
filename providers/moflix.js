@@ -1,24 +1,3 @@
-var __async = (__this, __arguments, generator) => {
-  return new Promise((resolve, reject) => {
-    var fulfilled = (value) => {
-      try {
-        step(generator.next(value));
-      } catch (e) {
-        reject(e);
-      }
-    };
-    var rejected = (value) => {
-      try {
-        step(generator.throw(value));
-      } catch (e) {
-        reject(e);
-      }
-    };
-    var step = (x) => x.done ? resolve(x.value) : Promise.resolve(x.value).then(fulfilled, rejected);
-    step((generator = generator.apply(__this, __arguments)).next());
-  });
-};
-
 // shared/http.js
 var UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 var DEADLINE_MS = 25e3;
@@ -81,43 +60,35 @@ function decorate(s) {
 }
 function provider(getStreams2) {
   return {
-    getStreams(tmdbId, mediaType, season, episode) {
-      return __async(this, null, function* () {
-        deadline = Date.now() + DEADLINE_MS;
-        if (mediaType !== "movie") mediaType = "tv";
-        let streams = [];
-        try {
-          streams = (yield getStreams2(tmdbId, mediaType, season, episode)) || [];
-        } catch (e) {
-          console.error(e.message);
-        }
-        if (running) {
-          let timer;
-          yield new Promise((resolve) => {
-            idle.push(resolve);
-            timer = later(resolve, Math.max(0, deadline + GRACE_MS - Date.now()));
-          });
-          cancel(timer);
-        }
-        const rank = (lang) => lang === "Deutsch" ? 0 : /dt\. UT|OmU/.test(lang) ? 1 : 2;
-        return streams.map(decorate).map((d, i) => [rank(d.lang), i, d.stream]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((d) => d[2]);
-      });
+    async getStreams(tmdbId, mediaType, season, episode) {
+      deadline = Date.now() + DEADLINE_MS;
+      if (mediaType !== "movie") mediaType = "tv";
+      let streams = [];
+      try {
+        streams = await getStreams2(tmdbId, mediaType, season, episode) || [];
+      } catch (e) {
+        console.error(e.message);
+      }
+      if (running) {
+        let timer;
+        await new Promise((resolve) => {
+          idle.push(resolve);
+          timer = later(resolve, Math.max(0, deadline + GRACE_MS - Date.now()));
+        });
+        cancel(timer);
+      }
+      const rank = (lang) => lang === "Deutsch" ? 0 : /dt\. UT|OmU/.test(lang) ? 1 : 2;
+      return streams.map(decorate).map((d, i) => [rank(d.lang), i, d.stream]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((d) => d[2]);
     }
   };
 }
-function request(_0) {
-  return __async(this, arguments, function* (url, opts = {}) {
-    const res = yield send(url, Object.assign({}, opts, { headers: Object.assign({ "User-Agent": UA }, opts.headers) }));
-    if (!res.ok) throw new Error(`HTTP ${res.status} ${url}`);
-    return res;
-  });
+async function request(url, opts = {}) {
+  const res = await send(url, Object.assign({}, opts, { headers: Object.assign({ "User-Agent": UA }, opts.headers) }));
+  if (!res.ok) throw new Error(`HTTP ${res.status} ${url}`);
+  return res;
 }
-var getText = (url, opts) => __async(null, null, function* () {
-  return (yield request(url, opts)).text();
-});
-var getJson = (url, opts) => __async(null, null, function* () {
-  return JSON.parse(yield getText(url, opts));
-});
+var getText = async (url, opts) => (await request(url, opts)).text();
+var getJson = async (url, opts) => JSON.parse(await getText(url, opts));
 var postJson = (url, body, opts = {}) => getJson(url, Object.assign({}, opts, {
   method: "POST",
   body: JSON.stringify(body),
@@ -130,28 +101,26 @@ var postForm = (url, form, opts = {}) => getText(url, Object.assign({}, opts, {
 }));
 
 // shared/tmdb.js
-function getMeta(tmdbId, mediaType) {
-  return __async(this, null, function* () {
-    const type = mediaType === "tv" ? "tv" : "movie";
-    const d = yield getJson(`https://api.themoviedb.org/3/${type}/${tmdbId}?api_key=${globalThis.TMDB_API_KEY}&language=de-DE&append_to_response=external_ids,translations,alternative_titles`);
-    const tr = (d.translations || {}).translations || [];
-    const en = tr.find((t) => t.iso_639_1 === "en" && t.iso_3166_1 === "US") || tr.find((t) => t.iso_639_1 === "en");
-    const alts = ((d.alternative_titles || {}).titles || (d.alternative_titles || {}).results || []).filter((a) => a.iso_3166_1 === "DE" || a.iso_3166_1 === "AT").map((a) => a.title);
-    const title = d.title || d.name;
-    const originalTitle = d.original_title || d.original_name;
-    const englishTitle = en && (en.data.title || en.data.name);
-    const date = d.release_date || d.first_air_date || "";
-    return {
-      tmdbId: String(tmdbId),
-      type,
-      title,
-      originalTitle,
-      englishTitle,
-      year: date ? Number(date.slice(0, 4)) : null,
-      imdbId: (d.external_ids || {}).imdb_id || d.imdb_id || null,
-      titles: [title, originalTitle, englishTitle].concat(alts).filter((t, i, a) => t && a.indexOf(t) === i)
-    };
-  });
+async function getMeta(tmdbId, mediaType) {
+  const type = mediaType === "tv" ? "tv" : "movie";
+  const d = await getJson(`https://api.themoviedb.org/3/${type}/${tmdbId}?api_key=${globalThis.TMDB_API_KEY}&language=de-DE&append_to_response=external_ids,translations,alternative_titles`);
+  const tr = (d.translations || {}).translations || [];
+  const en = tr.find((t) => t.iso_639_1 === "en" && t.iso_3166_1 === "US") || tr.find((t) => t.iso_639_1 === "en");
+  const alts = ((d.alternative_titles || {}).titles || (d.alternative_titles || {}).results || []).filter((a) => a.iso_3166_1 === "DE" || a.iso_3166_1 === "AT").map((a) => a.title);
+  const title = d.title || d.name;
+  const originalTitle = d.original_title || d.original_name;
+  const englishTitle = en && (en.data.title || en.data.name);
+  const date = d.release_date || d.first_air_date || "";
+  return {
+    tmdbId: String(tmdbId),
+    type,
+    title,
+    originalTitle,
+    englishTitle,
+    year: date ? Number(date.slice(0, 4)) : null,
+    imdbId: (d.external_ids || {}).imdb_id || d.imdb_id || null,
+    titles: [title, originalTitle, englishTitle].concat(alts).filter((t, i, a) => t && a.indexOf(t) === i)
+  };
 }
 
 // shared/match.js
@@ -269,280 +238,374 @@ function voeData(html) {
   const hls = (html.match(/'hls': '([^']+)'/) || [])[1];
   return hls ? { source: hls } : null;
 }
-function voe(url, referer) {
-  return __async(this, null, function* () {
-    let html = yield fetchPage(url, { Referer: referer || url });
-    let data = voeData(html);
-    if (!data) {
-      const redirect = html.match(/['"](\s*https?:\/\/[^'"<>\s]+\/e\/[^'"<>\s]+)['"]/) || html.match(/(?:location\.href|window\.location(?:\.href)?)\s*=\s*['"](https?:\/\/[^'"<>\s]+)['"]/);
-      if (redirect && redirect[1].trim() !== url) {
-        url = redirect[1].trim();
-        html = yield fetchPage(url, { Referer: referer || url });
-        data = voeData(html);
-      }
+async function voe(url, referer) {
+  let html = await fetchPage(url, { Referer: referer || url });
+  let data = voeData(html);
+  if (!data) {
+    const redirect = html.match(/['"](\s*https?:\/\/[^'"<>\s]+\/e\/[^'"<>\s]+)['"]/) || html.match(/(?:location\.href|window\.location(?:\.href)?)\s*=\s*['"](https?:\/\/[^'"<>\s]+)['"]/);
+    if (redirect && redirect[1].trim() !== url) {
+      url = redirect[1].trim();
+      html = await fetchPage(url, { Referer: referer || url });
+      data = voeData(html);
     }
-    if (!data) {
-      const m3u8 = (html.match(/https?:\/\/[^\s'"<>]+?\.m3u8[^\s'"<>]*/) || [])[0];
-      if (m3u8) data = { source: m3u8 };
-    }
-    if (!data) return [];
-    const headers = { Referer: origin(url) + "/", Origin: origin(url) };
-    const out = [];
-    if (data.source) out.push({ url: data.source, quality: "auto", headers });
-    if (data.direct_access_url) out.push({ url: data.direct_access_url, quality: "auto", headers: { Referer: url } });
-    const file = (html.match(/<title>Watch ([^<|]*)/) || [])[1];
-    if (file) for (const s of out) fileNames[s.url] = file;
-    return out;
-  });
+  }
+  if (!data) {
+    const m3u8 = (html.match(/https?:\/\/[^\s'"<>]+?\.m3u8[^\s'"<>]*/) || [])[0];
+    if (m3u8) data = { source: m3u8 };
+  }
+  if (!data) return [];
+  const headers = { Referer: origin(url) + "/", Origin: origin(url) };
+  const out = [];
+  if (data.source) out.push({ url: data.source, quality: "auto", headers });
+  if (data.direct_access_url) out.push({ url: data.direct_access_url, quality: "auto", headers: { Referer: url } });
+  const file = (html.match(/<title>Watch ([^<|]*)/) || [])[1];
+  if (file) for (const s of out) fileNames[s.url] = file;
+  return out;
 }
-function dood(url) {
-  return __async(this, null, function* () {
-    const embed = url.replace("/d/", "/e/");
-    const res = yield send(embed, { headers: { "User-Agent": UA } });
-    const html = yield res.text();
-    const host = origin(res.url || embed);
-    const pass = (html.match(/\/pass_md5\/[^']*/) || [])[0];
-    if (!pass) return [];
-    const prefix = yield getText(host + pass, { headers: { Referer: res.url || embed } });
-    let token = "";
-    const abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-    for (let i = 0; i < 10; i++) token += abc[Math.floor(Math.random() * abc.length)];
-    const title = (html.match(/<title>([\s\S]*?)<\/title>/) || [])[1];
-    return [{ url: `${prefix}${token}?token=${pass.split("/").pop()}&expiry=${Date.now()}`, quality: quality(title), headers: { Referer: host + "/" } }];
-  });
+async function dood(url) {
+  const embed = url.replace("/d/", "/e/");
+  const res = await send(embed, { headers: { "User-Agent": UA } });
+  const html = await res.text();
+  const host = origin(res.url || embed);
+  const pass = (html.match(/\/pass_md5\/[^']*/) || [])[0];
+  if (!pass) return [];
+  const prefix = await getText(host + pass, { headers: { Referer: res.url || embed } });
+  let token = "";
+  const abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+  for (let i = 0; i < 10; i++) token += abc[Math.floor(Math.random() * abc.length)];
+  const title = (html.match(/<title>([\s\S]*?)<\/title>/) || [])[1];
+  return [{ url: `${prefix}${token}?token=${pass.split("/").pop()}&expiry=${Date.now()}`, quality: quality(title), headers: { Referer: host + "/" } }];
 }
 function aesDecrypt(cipherBytes, key, opts) {
   return CryptoJS.AES.decrypt(CryptoJS.lib.CipherParams.create({ ciphertext: cipherBytes }), key, opts);
 }
-function vidstack(url) {
-  return __async(this, null, function* () {
-    const hash = url.split("#").pop().split("/").pop();
-    const enc = (yield getText(`${origin(url)}/api/v1/video?id=${hash}`, {
-      headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:134.0) Gecko/20100101 Firefox/134.0" }
-    })).trim();
-    const key = CryptoJS.enc.Utf8.parse("kiemtienmua911ca");
-    for (const iv of ["1234567890oiuytr", "0123456789abcdef"]) {
-      try {
-        const text = aesDecrypt(CryptoJS.enc.Hex.parse(enc), key, { iv: CryptoJS.enc.Utf8.parse(iv), mode: CryptoJS.mode.CBC, padding: CryptoJS.pad.Pkcs7 }).toString(CryptoJS.enc.Latin1);
-        const src = (text.match(/"source":"(.*?)"/) || [])[1];
-        if (src) return [{ url: src.replace(/\\\//g, "/"), quality: "auto", headers: { Referer: url, Origin: origin(url) } }];
-      } catch (e) {
-      }
-    }
-    return [];
-  });
-}
-function supervideo(url) {
-  return __async(this, null, function* () {
-    const html = yield fetchPage(url);
-    return jwplayer(unpack(html) || "", url).map((s) => Object.assign(s, { headers: { Referer: origin(url) + "/" } }));
-  });
-}
-function isValidHlsPlaylist(url, headers) {
-  return __async(this, null, function* () {
+async function vidstack(url) {
+  const hash = url.split("#").pop().split("/").pop();
+  const enc = (await getText(`${origin(url)}/api/v1/video?id=${hash}`, {
+    headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:134.0) Gecko/20100101 Firefox/134.0" }
+  })).trim();
+  const key = CryptoJS.enc.Utf8.parse("kiemtienmua911ca");
+  for (const iv of ["1234567890oiuytr", "0123456789abcdef"]) {
     try {
-      const res = yield send(url, { headers: Object.assign({ "User-Agent": UA }, headers) });
-      if (!res.ok) return false;
-      const text = yield res.text();
-      return text.trimStart().startsWith("#EXTM3U");
+      const text = aesDecrypt(CryptoJS.enc.Hex.parse(enc), key, { iv: CryptoJS.enc.Utf8.parse(iv), mode: CryptoJS.mode.CBC, padding: CryptoJS.pad.Pkcs7 }).toString(CryptoJS.enc.Latin1);
+      const src = (text.match(/"source":"(.*?)"/) || [])[1];
+      if (src) return [{ url: src.replace(/\\\//g, "/"), quality: "auto", headers: { Referer: url, Origin: origin(url) } }];
     } catch (e) {
-      return false;
     }
-  });
+  }
+  return [];
 }
-function vidhidepro(url, referer) {
-  return __async(this, null, function* () {
-    const embed = url.replace(/\/(d|download|file|f)\//, "/v/");
-    const html = yield fetchPage(embed, { Referer: referer || embed });
-    const script = unpack(html) || scripts(html).find((s) => s.includes("sources:")) || "";
-    const headers = { Referer: origin(embed) + "/", Origin: origin(embed) };
-    const links = (script.match(/var\s+links\s*=\s*(\{[^}]+\})/) || [])[1];
-    if (links) {
-      try {
-        const map = JSON.parse(links);
-        const urls = ["hls4", "hls3", "hls2"].map((k) => map[k]).filter((u) => typeof u === "string" && u).map((u) => u.startsWith("/") ? origin(embed) + u : u);
-        for (const u of urls) {
-          if (yield isValidHlsPlaylist(u, headers)) {
-            return [{ url: u, quality: "auto", headers }];
-          }
+async function supervideo(url) {
+  const html = await fetchPage(url);
+  return jwplayer(unpack(html) || "", url).map((s) => Object.assign(s, { headers: { Referer: origin(url) + "/" } }));
+}
+async function isValidHlsPlaylist(url, headers) {
+  try {
+    const res = await send(url, { headers: Object.assign({ "User-Agent": UA }, headers) });
+    if (!res.ok) return false;
+    const text = await res.text();
+    return text.trimStart().startsWith("#EXTM3U");
+  } catch (e) {
+    return false;
+  }
+}
+async function vidhidepro(url, referer) {
+  const embed = url.replace(/\/(d|download|file|f)\//, "/v/");
+  const html = await fetchPage(embed, { Referer: referer || embed });
+  const script = unpack(html) || scripts(html).find((s) => s.includes("sources:")) || "";
+  const headers = { Referer: origin(embed) + "/", Origin: origin(embed) };
+  const links = (script.match(/var\s+links\s*=\s*(\{[^}]+\})/) || [])[1];
+  if (links) {
+    try {
+      const map = JSON.parse(links);
+      const urls = ["hls4", "hls3", "hls2"].map((k) => map[k]).filter((u) => typeof u === "string" && u).map((u) => u.startsWith("/") ? origin(embed) + u : u);
+      for (const u of urls) {
+        if (await isValidHlsPlaylist(u, headers)) {
+          return [{ url: u, quality: "auto", headers }];
         }
-      } catch (e) {
       }
+    } catch (e) {
     }
-    return jwplayer(script, embed).map((s) => Object.assign(s, { headers }));
-  });
+  }
+  return jwplayer(script, embed).map((s) => Object.assign(s, { headers }));
 }
-function streamwish(url, referer) {
-  return __async(this, null, function* () {
-    const embed = url.replace(/\/[fe]\//, "/");
-    const html = yield fetchPage(embed, { Referer: referer || embed });
-    const script = unpack(html) || scripts(html).find((s) => s.includes('jwplayer("vplayer").setup(')) || scripts(html).find((s) => s.includes("sources:")) || "";
-    return jwplayer(script, embed).map((s) => Object.assign(s, { headers: { Referer: origin(embed) + "/", Origin: origin(embed) } }));
-  });
+async function streamwish(url, referer) {
+  const embed = url.replace(/\/[fe]\//, "/");
+  const html = await fetchPage(embed, { Referer: referer || embed });
+  const script = unpack(html) || scripts(html).find((s) => s.includes('jwplayer("vplayer").setup(')) || scripts(html).find((s) => s.includes("sources:")) || "";
+  return jwplayer(script, embed).map((s) => Object.assign(s, { headers: { Referer: origin(embed) + "/", Origin: origin(embed) } }));
 }
-function mixdrop(url) {
-  return __async(this, null, function* () {
-    const html = yield fetchPage(url.replace("/f/", "/e/"));
-    const link = ((unpack(html) || html).match(/wurl.*?=.*?"(.*?)";/) || [])[1];
-    return link ? [{ url: link.startsWith("//") ? "https:" + link : link, quality: "auto", headers: { Referer: url, "User-Agent": UA } }] : [];
-  });
+async function mixdrop(url) {
+  const html = await fetchPage(url.replace("/f/", "/e/"));
+  const link = ((unpack(html) || html).match(/wurl.*?=.*?"(.*?)";/) || [])[1];
+  return link ? [{ url: link.startsWith("//") ? "https:" + link : link, quality: "auto", headers: { Referer: url, "User-Agent": UA } }] : [];
 }
 var b64url = (s) => CryptoJS.enc.Base64.parse(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4));
+var AES_SBOX = new Uint8Array(256);
+var AES_RCON = [1, 2, 4, 8, 16, 32, 64, 128, 27, 54];
+(function initAesSbox() {
+  const exp = new Uint8Array(256);
+  const log = new Uint8Array(256);
+  let x = 1;
+  for (let i = 0; i < 256; i++) {
+    exp[i] = x;
+    log[x] = i;
+    x = (x ^ x << 1 & 255 ^ (x & 128 ? 27 : 0)) & 255;
+  }
+  AES_SBOX[0] = 99;
+  for (let i = 1; i < 256; i++) {
+    let s = exp[(255 - log[i]) % 255];
+    let y = s;
+    for (let r = 0; r < 4; r++) {
+      s = (s << 1 | s >>> 7) & 255;
+      y ^= s;
+    }
+    AES_SBOX[i] = (y ^ 99) & 255;
+  }
+})();
+function aesXtime(a) {
+  return (a << 1 ^ (a & 128 ? 27 : 0)) & 255;
+}
+function aesExpandKey(key) {
+  const nk = key.length >>> 2;
+  const nr = nk + 6;
+  const w = new Uint8Array(16 * (nr + 1));
+  w.set(key);
+  for (let i = nk; i < 4 * (nr + 1); i++) {
+    let t0 = w[(i - 1) * 4], t1 = w[(i - 1) * 4 + 1], t2 = w[(i - 1) * 4 + 2], t3 = w[(i - 1) * 4 + 3];
+    if (i % nk === 0) {
+      const tmp = t0;
+      t0 = AES_SBOX[t1] ^ AES_RCON[i / nk - 1];
+      t1 = AES_SBOX[t2];
+      t2 = AES_SBOX[t3];
+      t3 = AES_SBOX[tmp];
+    } else if (nk > 6 && i % nk === 4) {
+      t0 = AES_SBOX[t0];
+      t1 = AES_SBOX[t1];
+      t2 = AES_SBOX[t2];
+      t3 = AES_SBOX[t3];
+    }
+    const p = (i - nk) * 4;
+    w[i * 4] = w[p] ^ t0;
+    w[i * 4 + 1] = w[p + 1] ^ t1;
+    w[i * 4 + 2] = w[p + 2] ^ t2;
+    w[i * 4 + 3] = w[p + 3] ^ t3;
+  }
+  return { w, nr };
+}
+function aesEncryptBlock(block, ks) {
+  const s = new Uint8Array(block);
+  const w = ks.w;
+  const nr = ks.nr;
+  for (let i = 0; i < 16; i++) s[i] ^= w[i];
+  for (let round = 1; round <= nr; round++) {
+    for (let i = 0; i < 16; i++) s[i] = AES_SBOX[s[i]];
+    let t = s[1];
+    s[1] = s[5];
+    s[5] = s[9];
+    s[9] = s[13];
+    s[13] = t;
+    t = s[2];
+    s[2] = s[10];
+    s[10] = t;
+    t = s[6];
+    s[6] = s[14];
+    s[14] = t;
+    t = s[15];
+    s[15] = s[11];
+    s[11] = s[7];
+    s[7] = s[3];
+    s[3] = t;
+    if (round !== nr) {
+      for (let c = 0; c < 4; c++) {
+        const i = c * 4;
+        const a0 = s[i], a1 = s[i + 1], a2 = s[i + 2], a3 = s[i + 3];
+        const u = a0 ^ a1 ^ a2 ^ a3;
+        s[i] = a0 ^ u ^ aesXtime(a0 ^ a1);
+        s[i + 1] = a1 ^ u ^ aesXtime(a1 ^ a2);
+        s[i + 2] = a2 ^ u ^ aesXtime(a2 ^ a3);
+        s[i + 3] = a3 ^ u ^ aesXtime(a3 ^ a0);
+      }
+    }
+    const off = round * 16;
+    for (let i = 0; i < 16; i++) s[i] ^= w[off + i];
+  }
+  return s;
+}
+function wordArrayToBytes(wa) {
+  const out = new Uint8Array(wa.sigBytes);
+  for (let i = 0; i < wa.sigBytes; i++) {
+    out[i] = wa.words[i >>> 2] >>> 24 - i % 4 * 8 & 255;
+  }
+  return out;
+}
+function bytesToUtf8(bytes) {
+  let out = "";
+  for (let i = 0; i < bytes.length; ) {
+    const b0 = bytes[i++];
+    if (b0 < 128) {
+      out += String.fromCharCode(b0);
+    } else if ((b0 & 224) === 192) {
+      out += String.fromCharCode((b0 & 31) << 6 | bytes[i++] & 63);
+    } else if ((b0 & 240) === 224) {
+      out += String.fromCharCode((b0 & 15) << 12 | (bytes[i++] & 63) << 6 | bytes[i++] & 63);
+    } else if ((b0 & 248) === 240) {
+      let cp = (b0 & 7) << 18 | (bytes[i++] & 63) << 12 | (bytes[i++] & 63) << 6 | bytes[i++] & 63;
+      cp -= 65536;
+      out += String.fromCharCode(55296 + (cp >> 10), 56320 + (cp & 1023));
+    }
+  }
+  return out;
+}
 function gcmDecrypt(key, ivText, payloadText) {
   const iv = b64url(ivText);
   const data = b64url(payloadText);
   if (iv.sigBytes !== 12 || data.sigBytes <= 16) return null;
-  if (CryptoJS.mode && CryptoJS.mode.GCM) {
-    const plain2 = aesDecrypt(data, key, { iv, mode: CryptoJS.mode.GCM, padding: CryptoJS.pad.NoPadding });
-    return JSON.parse(plain2.toString(CryptoJS.enc.Utf8));
+  const keyBytes = wordArrayToBytes(key);
+  const ivBytes = wordArrayToBytes(iv);
+  const cipherLen = data.sigBytes - 16;
+  const cipherBytes = wordArrayToBytes(data);
+  const ks = aesExpandKey(keyBytes);
+  const counter = new Uint8Array(16);
+  counter.set(ivBytes, 0);
+  const plain = new Uint8Array(cipherLen);
+  let ctr = 2;
+  for (let off = 0; off < cipherLen; off += 16) {
+    counter[12] = ctr >>> 24 & 255;
+    counter[13] = ctr >>> 16 & 255;
+    counter[14] = ctr >>> 8 & 255;
+    counter[15] = ctr & 255;
+    const stream = aesEncryptBlock(counter, ks);
+    const n = Math.min(16, cipherLen - off);
+    for (let j = 0; j < n; j++) plain[off + j] = cipherBytes[off + j] ^ stream[j];
+    ctr++;
   }
-  if (!CryptoJS.mode || !CryptoJS.mode.CTR) return null;
-  const ciphertext = CryptoJS.lib.WordArray.create(data.words.slice(0), data.sigBytes - 16);
-  ciphertext.clamp();
-  const counter = CryptoJS.lib.WordArray.create(iv.words.slice(0, 3).concat([2]), 16);
-  const plain = aesDecrypt(ciphertext, key, { iv: counter, mode: CryptoJS.mode.CTR, padding: CryptoJS.pad.NoPadding });
-  return JSON.parse(plain.toString(CryptoJS.enc.Utf8));
+  return JSON.parse(bytesToUtf8(plain));
 }
-function byse(url) {
-  return __async(this, null, function* () {
-    const code = (url.match(/\/[de]\/([a-zA-Z0-9]+)/) || [])[1];
-    if (!code) return [];
-    let playback;
-    try {
-      playback = (yield getJson(`${origin(url)}/api/videos/${code}`, { headers: { "User-Agent": UA, Referer: url } })).playback;
-    } catch (e) {
-      return [];
-    }
-    if (!playback || !Array.isArray(playback.key_parts)) return [];
-    const parts = playback.key_parts.filter(Boolean).map(b64url);
-    const join = (a, b) => CryptoJS.lib.WordArray.create().concat(a).concat(b);
-    const keys = [];
-    const version = parseInt(playback.version, 10);
-    if (version > 0 && version <= parts.length) keys.push(join(parts[version - 1], parts[parts.length - version]));
-    const halves = parts.filter((p) => p.sigBytes === 16);
-    if (halves.length === 2) keys.push(join(halves[0], halves[1]), join(halves[1], halves[0]));
-    for (const key of keys.filter((k) => k.sigBytes === 32)) {
-      for (const [ivProp, payloadProp] of [["iv", "payload"], ["iv2", "payload2"]]) {
-        if (!playback[ivProp] || !playback[payloadProp]) continue;
-        let data;
-        try {
-          data = gcmDecrypt(key, playback[ivProp], playback[payloadProp]);
-        } catch (e) {
-          continue;
-        }
-        if (!data) continue;
-        const headers = { Referer: origin(url) + "/", Origin: origin(url) };
-        const sources = Array.isArray(data.sources) ? data.sources.filter((s) => s && s.url) : [];
-        if (sources.length) {
-          return sources.sort((a, b) => (b.height || 0) - (a.height || 0)).map((s) => ({ url: s.url, quality: s.height ? `${s.height}p` : quality(s.label), headers }));
-        }
-        const single = data.source || data.file;
-        if (single) return [{ url: single, quality: "auto", headers }];
-      }
-    }
+async function byse(url) {
+  const code = (url.match(/\/[de]\/([a-zA-Z0-9]+)/) || [])[1];
+  if (!code) return [];
+  let playback;
+  try {
+    playback = (await getJson(`${origin(url)}/api/videos/${code}`, { headers: { "User-Agent": UA, Referer: url } })).playback;
+  } catch (e) {
     return [];
-  });
+  }
+  if (!playback || !Array.isArray(playback.key_parts)) return [];
+  const parts = playback.key_parts.filter(Boolean).map(b64url);
+  const join = (a, b) => CryptoJS.lib.WordArray.create().concat(a).concat(b);
+  const keys = [];
+  const version = parseInt(playback.version, 10);
+  if (version > 0 && version <= parts.length) keys.push(join(parts[version - 1], parts[parts.length - version]));
+  const halves = parts.filter((p) => p.sigBytes === 16);
+  if (halves.length === 2) keys.push(join(halves[0], halves[1]), join(halves[1], halves[0]));
+  for (const key of keys.filter((k) => k.sigBytes === 32)) {
+    for (const [ivProp, payloadProp] of [["iv", "payload"], ["iv2", "payload2"]]) {
+      if (!playback[ivProp] || !playback[payloadProp]) continue;
+      let data;
+      try {
+        data = gcmDecrypt(key, playback[ivProp], playback[payloadProp]);
+      } catch (e) {
+        continue;
+      }
+      if (!data) continue;
+      const headers = { Referer: origin(url) + "/", Origin: origin(url) };
+      const sources = Array.isArray(data.sources) ? data.sources.filter((s) => s && s.url) : [];
+      if (sources.length) {
+        return sources.sort((a, b) => (b.height || 0) - (a.height || 0)).map((s) => ({ url: s.url, quality: s.height ? `${s.height}p` : quality(s.label), headers }));
+      }
+      const single = data.source || data.file;
+      if (single) return [{ url: single, quality: "auto", headers }];
+    }
+  }
+  return [];
 }
-function filemoon(url, referer) {
-  return __async(this, null, function* () {
-    const api2 = yield byse(url);
+async function filemoon(url, referer) {
+  const api2 = await byse(url);
+  if (api2.length) return api2;
+  const headers = { Referer: url, "Sec-Fetch-Dest": "iframe", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Site": "cross-site" };
+  let html = await fetchPage(url, headers);
+  const iframe = (html.match(/<iframe[^>]+src="([^"]+)"/) || [])[1];
+  if (iframe) html = await fetchPage(iframe, Object.assign({}, headers, { "Accept-Language": "en-US,en;q=0.5" }));
+  return jwplayer(unpack(html) || "", iframe || url).map((s) => Object.assign(s, { headers: { Referer: origin(iframe || url) + "/" } }));
+}
+async function vidoza(url) {
+  const html = await fetchPage(url);
+  const line = (html.match(/sourcesCode:\s*(\[[^\n]*\])/) || [])[1];
+  if (!line) return [];
+  try {
+    return JSON.parse(line.replace(/"?(src|type|label|res)"?\s*:/g, '"$1":')).map((s) => ({ url: s.src, quality: quality(s.res || s.label), headers: { Referer: url } }));
+  } catch (e) {
+    const src = (html.match(/src:\s*"([^"]+)"/) || [])[1];
+    return src ? [{ url: src, quality: "auto", headers: { Referer: url } }] : [];
+  }
+}
+async function gupload(url) {
+  const html = await fetchPage(url);
+  const parts = (html.match(/var\s+_p\s*=\s*\[((?:\s*'[^']+'\s*,?)+)\]/) || [])[1];
+  const config = (html.match(/var\s+_cfg\s*=\s*_dp\('([^']+)'\)/) || [])[1];
+  if (!parts || !config || config.indexOf("~") < 0) return [];
+  const key = (parts.match(/'([^']+)'/g) || []).map((p) => p.slice(1, -1)).join("");
+  if (!key) return [];
+  const cipher = atob(config.slice(config.indexOf("~") + 1));
+  let plain = "";
+  for (let i = 0; i < cipher.length; i++) plain += String.fromCharCode(cipher.charCodeAt(i) ^ key.charCodeAt(i % key.length));
+  const videoUrl = JSON.parse(plain).videoUrl;
+  return typeof videoUrl === "string" && videoUrl.startsWith("https") ? [{ url: videoUrl, quality: "auto", headers: { Referer: origin(url) + "/" } }] : [];
+}
+async function vidmoly(url) {
+  const html = await fetchPage(url, { Referer: "https://vidmoly.biz" });
+  const file = (scripts(html).join("\n").match(/file\s*:\s*['"]([^'"]+?\.m3u8[^'"]*)['"]/) || [])[1];
+  if (file) return [{ url: file, quality: "auto", headers: { Referer: "https://vidmoly.biz/", Origin: "https://vidmoly.biz" } }];
+  return jwplayer(scripts(html).find((s) => s.includes("sources:")) || "", url).map((s) => Object.assign(s, { headers: { Referer: "https://vidmoly.biz/", Origin: "https://vidmoly.biz" } }));
+}
+async function streamtape(url) {
+  const html = await fetchPage(url);
+  const line = (html.match(/botlink'\)\.innerHTML\s*=\s*([^\n;]+)/) || [])[1];
+  if (!line) return [];
+  const value = line.split("+").map((part) => {
+    let s = (part.match(/'([^']*)'/) || [])[1] || "";
+    const re = /\.substring\((\d+)\)/g;
+    let m;
+    while (m = re.exec(part)) s = s.substring(Number(m[1]));
+    return s;
+  }).join("");
+  return value ? [{ url: `https:${value}&stream=1`, quality: "auto", headers: { Referer: url } }] : [];
+}
+async function lulustream(url, referer) {
+  const html = await postForm(`${origin(url)}/dl`, { op: "embed", file_code: url.split("/").pop(), auto: "1", referer: referer || "" });
+  const script = scripts(html).find((s) => s.includes("vplayer")) || "";
+  return jwplayer(script, url).map((s) => Object.assign(s, { headers: { Referer: origin(url) + "/" } }));
+}
+async function sniff(url, referer) {
+  const html = await fetchPage(url, { Referer: referer || url });
+  if (html.includes("/pass_md5/")) return dood(url);
+  if (/byse|filemoon|\/api\/videos\//i.test(html)) {
+    const api2 = await byse(url);
     if (api2.length) return api2;
-    const headers = { Referer: url, "Sec-Fetch-Dest": "iframe", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Site": "cross-site" };
-    let html = yield fetchPage(url, headers);
-    const iframe = (html.match(/<iframe[^>]+src="([^"]+)"/) || [])[1];
-    if (iframe) html = yield fetchPage(iframe, Object.assign({}, headers, { "Accept-Language": "en-US,en;q=0.5" }));
-    return jwplayer(unpack(html) || "", iframe || url).map((s) => Object.assign(s, { headers: { Referer: origin(iframe || url) + "/" } }));
-  });
-}
-function vidoza(url) {
-  return __async(this, null, function* () {
-    const html = yield fetchPage(url);
-    const line = (html.match(/sourcesCode:\s*(\[[^\n]*\])/) || [])[1];
-    if (!line) return [];
-    try {
-      return JSON.parse(line.replace(/"?(src|type|label|res)"?\s*:/g, '"$1":')).map((s) => ({ url: s.src, quality: quality(s.res || s.label), headers: { Referer: url } }));
-    } catch (e) {
-      const src = (html.match(/src:\s*"([^"]+)"/) || [])[1];
-      return src ? [{ url: src, quality: "auto", headers: { Referer: url } }] : [];
-    }
-  });
-}
-function gupload(url) {
-  return __async(this, null, function* () {
-    const html = yield fetchPage(url);
-    const parts = (html.match(/var\s+_p\s*=\s*\[((?:\s*'[^']+'\s*,?)+)\]/) || [])[1];
-    const config = (html.match(/var\s+_cfg\s*=\s*_dp\('([^']+)'\)/) || [])[1];
-    if (!parts || !config || config.indexOf("~") < 0) return [];
-    const key = (parts.match(/'([^']+)'/g) || []).map((p) => p.slice(1, -1)).join("");
-    if (!key) return [];
-    const cipher = atob(config.slice(config.indexOf("~") + 1));
-    let plain = "";
-    for (let i = 0; i < cipher.length; i++) plain += String.fromCharCode(cipher.charCodeAt(i) ^ key.charCodeAt(i % key.length));
-    const videoUrl = JSON.parse(plain).videoUrl;
-    return typeof videoUrl === "string" && videoUrl.startsWith("https") ? [{ url: videoUrl, quality: "auto", headers: { Referer: origin(url) + "/" } }] : [];
-  });
-}
-function vidmoly(url) {
-  return __async(this, null, function* () {
-    const html = yield fetchPage(url, { Referer: "https://vidmoly.biz" });
-    const file = (scripts(html).join("\n").match(/file\s*:\s*['"]([^'"]+?\.m3u8[^'"]*)['"]/) || [])[1];
-    if (file) return [{ url: file, quality: "auto", headers: { Referer: "https://vidmoly.biz/", Origin: "https://vidmoly.biz" } }];
-    return jwplayer(scripts(html).find((s) => s.includes("sources:")) || "", url).map((s) => Object.assign(s, { headers: { Referer: "https://vidmoly.biz/", Origin: "https://vidmoly.biz" } }));
-  });
-}
-function streamtape(url) {
-  return __async(this, null, function* () {
-    const html = yield fetchPage(url);
-    const line = (html.match(/botlink'\)\.innerHTML\s*=\s*([^\n;]+)/) || [])[1];
-    if (!line) return [];
-    const value = line.split("+").map((part) => {
-      let s = (part.match(/'([^']*)'/) || [])[1] || "";
-      const re = /\.substring\((\d+)\)/g;
-      let m;
-      while (m = re.exec(part)) s = s.substring(Number(m[1]));
-      return s;
-    }).join("");
-    return value ? [{ url: `https:${value}&stream=1`, quality: "auto", headers: { Referer: url } }] : [];
-  });
-}
-function lulustream(url, referer) {
-  return __async(this, null, function* () {
-    const html = yield postForm(`${origin(url)}/dl`, { op: "embed", file_code: url.split("/").pop(), auto: "1", referer: referer || "" });
-    const script = scripts(html).find((s) => s.includes("vplayer")) || "";
-    return jwplayer(script, url).map((s) => Object.assign(s, { headers: { Referer: origin(url) + "/" } }));
-  });
-}
-function sniff(url, referer) {
-  return __async(this, null, function* () {
-    const html = yield fetchPage(url, { Referer: referer || url });
-    if (html.includes("/pass_md5/")) return dood(url);
-    if (/byse|filemoon|\/api\/videos\//i.test(html)) {
-      const api2 = yield byse(url);
-      if (api2.length) return api2;
-    }
-    if (html.includes("var _cfg") && html.includes("_dp(")) return gupload(url);
-    if (html.includes('"/api/stream"') && html.includes("filecode")) {
-      const d = yield getJson(origin(url) + "/api/stream", { method: "POST", body: JSON.stringify({ filecode: url.split("/").filter(Boolean).pop(), device: "web" }), headers: { "Content-Type": "application/json", Referer: url } });
-      return d.streaming_url ? [{ url: d.streaming_url, quality: "auto", headers: { Referer: origin(url) + "/" } }] : [];
-    }
-    const blob = (html.match(/id="token-blob"[^>]*>([^<]*)</) || [])[1];
-    if (blob) {
-      const d = yield postJson(`${origin(url)}/api/videos/${url.split("?")[0].split("/").pop()}/resolve`, { blob: blob.trim() }, { headers: { Referer: url } });
-      return d.signedVideoUrl ? [{ url: d.signedVideoUrl, quality: "auto", headers: { Referer: origin(url) + "/", Origin: origin(url) } }] : [];
-    }
-    const hex = (html.match(/_0x1 = '([0-9a-f|]+)'/) || [])[1];
-    if (hex) {
-      const s = hex.split("|").join("").replace(/../g, (b) => String.fromCharCode(parseInt(b, 16)));
-      return [{ url: s.split("").reverse().join(""), quality: "auto", headers: { Referer: origin(url) + "/" } }];
-    }
-    if (html.includes("application/json") && /window\.location\.href|voe/i.test(html)) return voe(url, referer);
-    if (/window\.location\.href = 'https?:\/\/[^']+\/e\/\w+'/.test(html)) return voe(url, referer);
-    if (html.includes("sourcesCode:")) return vidoza(url);
-    if (html.includes("botlink').innerHTML")) return streamtape(url);
-    let found = jwplayer(unpack(html) || "", url);
-    if (!found.length) found = jwplayer(scripts(html).find((s) => s.includes("sources:")) || "", url);
-    return found.map((s) => Object.assign(s, { headers: { Referer: origin(url) + "/", Origin: origin(url), "User-Agent": UA } }));
-  });
+  }
+  if (html.includes("var _cfg") && html.includes("_dp(")) return gupload(url);
+  if (html.includes('"/api/stream"') && html.includes("filecode")) {
+    const d = await getJson(origin(url) + "/api/stream", { method: "POST", body: JSON.stringify({ filecode: url.split("/").filter(Boolean).pop(), device: "web" }), headers: { "Content-Type": "application/json", Referer: url } });
+    return d.streaming_url ? [{ url: d.streaming_url, quality: "auto", headers: { Referer: origin(url) + "/" } }] : [];
+  }
+  const blob = (html.match(/id="token-blob"[^>]*>([^<]*)</) || [])[1];
+  if (blob) {
+    const d = await postJson(`${origin(url)}/api/videos/${url.split("?")[0].split("/").pop()}/resolve`, { blob: blob.trim() }, { headers: { Referer: url } });
+    return d.signedVideoUrl ? [{ url: d.signedVideoUrl, quality: "auto", headers: { Referer: origin(url) + "/", Origin: origin(url) } }] : [];
+  }
+  const hex = (html.match(/_0x1 = '([0-9a-f|]+)'/) || [])[1];
+  if (hex) {
+    const s = hex.split("|").join("").replace(/../g, (b) => String.fromCharCode(parseInt(b, 16)));
+    return [{ url: s.split("").reverse().join(""), quality: "auto", headers: { Referer: origin(url) + "/" } }];
+  }
+  if (html.includes("application/json") && /window\.location\.href|voe/i.test(html)) return voe(url, referer);
+  if (/window\.location\.href = 'https?:\/\/[^']+\/e\/\w+'/.test(html)) return voe(url, referer);
+  if (html.includes("sourcesCode:")) return vidoza(url);
+  if (html.includes("botlink').innerHTML")) return streamtape(url);
+  let found = jwplayer(unpack(html) || "", url);
+  if (!found.length) found = jwplayer(scripts(html).find((s) => s.includes("sources:")) || "", url);
+  return found.map((s) => Object.assign(s, { headers: { Referer: origin(url) + "/", Origin: origin(url), "User-Agent": UA } }));
 }
 
 // shared/extractors/index.js
@@ -587,56 +650,52 @@ function decoderFor(url) {
   const hit = HOSTS.find(([, names]) => listed(hostOf(url), names));
   return hit ? hit[0] : sniff;
 }
-function resolveEmbed(url, referer) {
-  return __async(this, null, function* () {
-    if (!url) return [];
-    if (url.startsWith("//")) url = "https:" + url;
-    if (listed(hostOf(url), BLOCKED)) return [];
-    try {
-      const host = url.split("/")[2].replace(/^www\./, "");
-      return (yield decoderFor(url)(url, referer)).filter((s) => s.url).map((s) => Object.assign(s, { host }));
-    } catch (e) {
-      console.error(`[extractor] ${url}: ${e.message}`);
-      return [];
-    }
-  });
+async function resolveEmbed(url, referer) {
+  if (!url) return [];
+  if (url.startsWith("//")) url = "https:" + url;
+  if (listed(hostOf(url), BLOCKED)) return [];
+  try {
+    const host = url.split("/")[2].replace(/^www\./, "");
+    return (await decoderFor(url)(url, referer)).filter((s) => s.url).map((s) => Object.assign(s, { host }));
+  } catch (e) {
+    console.error(`[extractor] ${url}: ${e.message}`);
+    return [];
+  }
 }
 
 // src/moflix/index.js
 var BASE = "https://moflix-stream.xyz";
 var api = (path) => getJson(`${BASE}/api/v1/${path}`, { headers: { Referer: `${BASE}/` } });
-function getStreams(tmdbId, mediaType, season, episode) {
-  return __async(this, null, function* () {
-    try {
-      const meta = yield getMeta(tmdbId, mediaType);
-      const isSeries = mediaType === "tv";
-      let hit = null;
-      for (const q of meta.titles) {
-        const html = yield getText(`${BASE}/search/${encodeURIComponent(q)}`);
-        const data = JSON.parse((html.match(/window\.bootstrapData\s*=\s*(\{[\s\S]*?\});\s*<\/script>/) || [])[1] || "{}");
-        const items = (((data.loaders || {}).searchPage || {}).results || []).filter((r) => r.model_type === "title" && !!r.is_series === isSeries).map((r) => ({ id: r.id, title: r.name, year: r.year, tmdb: String(r.tmdb_id) }));
-        hit = items.find((i) => i.tmdb === meta.tmdbId) || pickBest(items, meta);
-        if (hit) break;
-      }
-      if (!hit) return [];
-      const videos = isSeries ? ((yield api(`titles/${hit.id}/seasons/${season}/episodes/${episode}?loader=episodePage`)).episode || {}).videos : (yield api(`titles/${hit.id}?loader=titlePage`)).title.videos;
-      const full = (videos || []).filter((v) => v.src && /^full$/i.test(v.category || "") && !/premium/i.test(v.name || ""));
-      const lists = yield Promise.all(full.map((v) => __async(null, null, function* () {
-        const lang = (v.language || "de").toUpperCase();
-        const links = v.type === "stream" ? [{ url: v.src, quality: v.quality, host: v.name, headers: { Referer: `${BASE}/` } }] : yield resolveEmbed(v.src, `${BASE}/`);
-        return links.map((s) => ({
-          name: "Moflix",
-          title: `${s.host} \xB7 ${lang} \xB7 ${v.quality || s.quality || "auto"}`,
-          url: s.url,
-          quality: (`${s.quality} ${v.quality}`.match(/\d{3,4}p/) || ["auto"])[0],
-          headers: s.headers
-        }));
-      })));
-      return [].concat(...lists);
-    } catch (e) {
-      console.error(`[Moflix] ${e.message}`);
+async function getStreams(tmdbId, mediaType, season, episode) {
+  try {
+    const meta = await getMeta(tmdbId, mediaType);
+    const isSeries = mediaType === "tv";
+    let hit = null;
+    for (const q of meta.titles) {
+      const html = await getText(`${BASE}/search/${encodeURIComponent(q)}`);
+      const data = JSON.parse((html.match(/window\.bootstrapData\s*=\s*(\{[\s\S]*?\});\s*<\/script>/) || [])[1] || "{}");
+      const items = (((data.loaders || {}).searchPage || {}).results || []).filter((r) => r.model_type === "title" && !!r.is_series === isSeries).map((r) => ({ id: r.id, title: r.name, year: r.year, tmdb: String(r.tmdb_id) }));
+      hit = items.find((i) => i.tmdb === meta.tmdbId) || pickBest(items, meta);
+      if (hit) break;
     }
-    return [];
-  });
+    if (!hit) return [];
+    const videos = isSeries ? ((await api(`titles/${hit.id}/seasons/${season}/episodes/${episode}?loader=episodePage`)).episode || {}).videos : (await api(`titles/${hit.id}?loader=titlePage`)).title.videos;
+    const full = (videos || []).filter((v) => v.src && /^full$/i.test(v.category || "") && !/premium/i.test(v.name || ""));
+    const lists = await Promise.all(full.map(async (v) => {
+      const lang = (v.language || "de").toUpperCase();
+      const links = v.type === "stream" ? [{ url: v.src, quality: v.quality, host: v.name, headers: { Referer: `${BASE}/` } }] : await resolveEmbed(v.src, `${BASE}/`);
+      return links.map((s) => ({
+        name: "Moflix",
+        title: `${s.host} \xB7 ${lang} \xB7 ${v.quality || s.quality || "auto"}`,
+        url: s.url,
+        quality: (`${s.quality} ${v.quality}`.match(/\d{3,4}p/) || ["auto"])[0],
+        headers: s.headers
+      }));
+    }));
+    return [].concat(...lists);
+  } catch (e) {
+    console.error(`[Moflix] ${e.message}`);
+  }
+  return [];
 }
 module.exports = provider(getStreams);

@@ -19,7 +19,7 @@ for (const id of providers) {
             bundle: true,
             format: 'cjs',
             platform: 'neutral',
-            target: 'es2016', // async/await -> generators for Nuvio's JS engines
+            target: 'es2017', // native async/await avoids deep generator stack frames on iOS QuickJS
             external: ['cheerio', 'crypto-js'],
             minify,
             logLevel: 'error',

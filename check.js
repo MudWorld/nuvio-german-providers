@@ -60,5 +60,18 @@ assert.deepStrictEqual(jwplayer('sources: [{file:"/v.mp4",label:"720p"}]', 'http
     assert.strictEqual(await splitSeasonPath('https://a.example', '/anime/stream/x', 2, 26), '/anime/stream/x/staffel-3/episode-1');
     assert.strictEqual(await splitSeasonPath('https://a.example', '/anime/stream/x', 1, 5), null);
     assert.strictEqual(await splitSeasonPath('https://a.example', '/anime/stream/x', 1, 999), null);
+    // Pure-JS AES-256-GCM decryption (used by Filemoon/Byse without touching iOS CommonCrypto GCM SPI)
+    esbuild.buildSync({ entryPoints: ['shared/extractors/hosters.js'], outfile: 'node_modules/.cache/check/hosters.js', bundle: true, format: 'cjs', platform: 'neutral', external: ['cheerio', 'crypto-js'] });
+    const { gcmDecrypt } = require('./node_modules/.cache/check/hosters.js');
+    const nodeCrypto = require('crypto');
+    const CryptoJS = require('crypto-js');
+    const testKeyBuf = nodeCrypto.randomBytes(32);
+    const testIvBuf = nodeCrypto.randomBytes(12);
+    const testPayload = { sources: [{ url: 'https://cdn.example/video.m3u8', height: 1080 }] };
+    const cipher = nodeCrypto.createCipheriv('aes-256-gcm', testKeyBuf, testIvBuf);
+    const enc = Buffer.concat([cipher.update(JSON.stringify(testPayload), 'utf8'), cipher.final(), cipher.getAuthTag()]);
+    const b64u = b => b.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const dec = gcmDecrypt(CryptoJS.enc.Hex.parse(testKeyBuf.toString('hex')), b64u(testIvBuf), b64u(enc));
+    assert.deepStrictEqual(dec, testPayload);
     console.log('check ok');
 })();
